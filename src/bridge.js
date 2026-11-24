@@ -10,6 +10,7 @@ import { BrowserModel } from "./vendor/browser-model.js";
 import { extensionId, Pairings, pinnedExtensionId } from "./pairing.js";
 import { canControl, parseRef, tabRef } from "./protocol.js";
 import { managementPage } from "./manage.js";
+import { gatewaySettingsPage } from "./gateway-settings.js";
 import { Diagnostics } from "./diagnostics.js";
 
 export { extensionId } from "./pairing.js";
@@ -135,8 +136,8 @@ export class BrowserBridge extends EventEmitter {
     if (pathname === "/manage/api" && request.method === "POST") return this.handleManagement(request, response);
     if (request.method === "POST" && pathname === "/setup/pair") return this.handlePairPost(request, response);
     if (request.method !== "GET") { response.writeHead(405).end(); return; }
-    if (pathname === "/manage") {
-      const { html, nonce } = managementPage(this.setupKey);
+    if (pathname === "/manage" || pathname === "/transfer") {
+      const { html, nonce } = (pathname === "/transfer" ? gatewaySettingsPage : managementPage)(this.setupKey);
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
         "Content-Security-Policy": `default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'` });
       response.end(html); return;
@@ -226,7 +227,7 @@ export class BrowserBridge extends EventEmitter {
     });
   }
 
-  acceptExtension(ws) {
+  acceptExtension(ws, { webProfile } = {}) {
     let profile;
     ws.on("error", () => {});
     ws.on("message", raw => {
@@ -244,21 +245,23 @@ export class BrowserBridge extends EventEmitter {
           if (!profile) {
             // A persisted profile does not identify a browser lifetime: Chrome can
             // reuse tab IDs after restart. Legacy clients get a connection-only ID.
-            const id = info.browserSession ?? randomUUID();
+            const id = webProfile ?? info.browserSession ?? randomUUID();
+            if (!webProfile && /^web-[a-f0-9]{48}$/i.test(id)) throw new Error("Reserved browser session identity");
             if (this.profiles.has(id) && this.profiles.get(id).sourceId !== info.profile) {
               throw new Error("Browser session identity collision");
             }
             for (const old of this.profiles.values()) {
-              if (old.sourceId === info.profile) {
+              if (!webProfile && !old.web && old.sourceId === info.profile) {
                 this.profiles.delete(old.id);
                 old.ws.close(1000, "Reconnected");
               }
             }
             profile = { id, sourceId: info.profile, sessionId: info.browserSession,
-              ws, tabs: new Map(), browser: info.browser === "Edge" ? "Edge" : "Chrome" };
+              ws, tabs: new Map(), web: !!webProfile, browser: info.browser === "Edge" ? "Edge" : "Chrome" };
             this.profiles.set(profile.id, profile);
           }
-          profile.tabs = new Map(info.tabs.filter(tab => Number.isSafeInteger(tab.id) && !tab.incognito && canControl(tab.url))
+          profile.tabs = new Map(info.tabs.filter(tab => Number.isSafeInteger(tab.id) && !tab.incognito && canControl(tab.url)
+            && (!webProfile || /^https?:\/\//i.test(tab.url)))
             .map(tab => [tab.id, { ...tab, ref: tabRef(profile.id, tab.id), browser: profile.browser,
               favicon: typeof tab.favicon === "string" && tab.favicon.length <= 12000
                 && /^data:image\/png;base64,[a-zA-Z0-9+/=]+$/.test(tab.favicon) ? tab.favicon : undefined,
@@ -325,9 +328,12 @@ export class BrowserBridge extends EventEmitter {
     });
   }
 
-  list(query = "") {
+  hasLocalProfiles() { return [...this.profiles.values()].some(profile => !profile.web); }
+
+  list(query = "", webProfile) {
     const needle = query.toLowerCase().trim();
-    return [...this.profiles.values()].flatMap(profile => [...profile.tabs.values()])
+    return [...this.profiles.values()].filter(profile => webProfile ? profile.id === webProfile : !profile.web)
+      .flatMap(profile => [...profile.tabs.values()])
       .filter(tab => !needle || `${tab.title} ${tab.url} ${tab.browser}`.toLowerCase().includes(needle))
       .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0)).slice(0, 50);
   }
@@ -335,7 +341,7 @@ export class BrowserBridge extends EventEmitter {
   resolve(ref) {
     const { profile: id, tabId } = parseRef(ref);
     const profile = this.profiles.get(id);
-    if (!profile) throw new Error("Browser extension is offline or its browser session ended. Open /browser to connect, then select the tab with @ again.");
+    if (!profile) throw new Error("Browser extension is offline or its browser session ended. Reconnect from the DoYourWeb extension popup, then select the tab with @ again.");
     const tab = profile.tabs.get(tabId);
     if (!tab) throw new Error("Referenced browser tab is closed or unsupported. Select a tab with @ again.");
     return { profile, tab, tabId };
@@ -356,7 +362,7 @@ export class BrowserBridge extends EventEmitter {
     relay.ready = chromium.connectOverCDP(`ws://127.0.0.1:${this.port}${pathname}`, {
       // The paired extension and this host share the local filesystem. Without
       // isLocal, Playwright converts upload paths into base64 payloads.
-      isLocal: true,
+      isLocal: !profile.web,
       headers: { Authorization: `Bearer ${this.settings.token}` }, timeout: 15000,
     }).then(async browser => {
       relay.browser = browser;

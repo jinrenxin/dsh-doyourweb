@@ -1,4 +1,5 @@
 import { config } from "./config.js";
+import { LEGACY_WEB_FRAME_LIMIT, responseBudget, responseFits, responseOverflow } from "./remote-limits.js";
 
 let socket;
 let profile;
@@ -8,7 +9,10 @@ let retryTimer;
 let ready;
 let cleanup = Promise.resolve();
 let retry = 1000;
-let stopped = false;
+let localProbe;
+let localOffline = false;
+let connectionMode = null;
+let modeGeneration = 0;
 let inventoryTimer;
 let availableTabs = 0;
 let inventoryGeneration = 0;
@@ -20,12 +24,34 @@ let pairing;
 const favicons = new Map();
 const attached = new Set();
 const browser = navigator.userAgent.includes("Edg/") ? "Edge" : "Chrome";
+const WEB_PORT = "doyourweb-web-bridge-v1";
+const WEB_COMMAND_LIMIT = 8 * 1024 * 1024;
+const encoder = new TextEncoder();
+const connected = () => (socket?.web ? socket.readyState === WebSocket.OPEN : !!token && socket?.readyState === WebSocket.OPEN && !pairing);
+let webError = "";
+let openingWeb;
+
+function pageOrigin(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)) return parsed.origin;
+  } catch { /* No usable page origin. */ }
+  return undefined;
+}
 
 function send(message, connection = socket) {
-  if (connection?.readyState === WebSocket.OPEN) connection.send(JSON.stringify(message));
+  if (socket !== connection || connection?.readyState !== WebSocket.OPEN) return;
+  try { connection.send(JSON.stringify(message)); } catch { /* Disconnect can race a browser callback. */ }
 }
 let fileAccess = false;
-function supported(tab) { return !tab.incognito && (/^https?:\/\//.test(tab.url || "") || (fileAccess && /^file:\/\//.test(tab.url || ""))); }
+function supported(tab, connection = socket) {
+  if (tab.incognito) return false;
+  if (connection?.web) {
+    if (tab.id === connection.tabId || !/^https?:\/\//.test(tab.url || "")) return false;
+    return new URL(tab.url).origin !== connection.origin;
+  }
+  return /^https?:\/\//.test(tab.url || "") || (fileAccess && /^file:\/\//.test(tab.url || ""));
+}
 
 function faviconKey(tab) { return `${tab.url}\n${tab.favIconUrl || ""}`; }
 
@@ -54,20 +80,23 @@ async function cachedFavicon(tab) {
 
 async function inventory() {
   const connection = socket;
-  if (!token || connection?.readyState !== WebSocket.OPEN) return;
+  if (!connected()) return;
   const generation = ++inventoryGeneration;
   fileAccess = await chrome.extension.isAllowedFileSchemeAccess();
-  const tabs = (await chrome.tabs.query({})).filter(supported);
+  let tabs = (await chrome.tabs.query({})).filter(tab => supported(tab, connection));
+  if (connection.web) tabs = tabs.filter(tab => tab.url.length <= 2048)
+    .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0)).slice(0, 50);
   if (socket !== connection || generation !== inventoryGeneration) return;
   availableTabs = tabs.length;
   const liveKeys = new Set(tabs.map(faviconKey));
   for (const key of favicons.keys()) if (!liveKeys.has(key)) favicons.delete(key);
   const rows = tabs.map(tab => ({
-    id: tab.id, title: tab.title, url: tab.url, windowId: tab.windowId, active: tab.active,
-    lastAccessed: tab.lastAccessed, incognito: false, favicon: favicons.get(faviconKey(tab))?.image,
+    id: tab.id, title: connection.web ? tab.title?.slice(0, 384) : tab.title, url: tab.url, windowId: tab.windowId, active: tab.active,
+    lastAccessed: tab.lastAccessed, incognito: false, favicon: connection.web ? undefined : favicons.get(faviconKey(tab))?.image,
   }));
   // Publish metadata immediately; local icon reads must not delay tab discovery.
   send({ method: "dsh.inventory", params: { profile, browserSession, browser, tabs: rows } }, connection);
+  if (connection.web) return;
   const images = await Promise.all(tabs.map(cachedFavicon));
   if (socket !== connection || generation !== inventoryGeneration) return;
   if (images.some((image, index) => image !== rows[index].favicon)) {
@@ -84,6 +113,17 @@ function scheduleInventory() {
 async function command(message, connection) {
   const args = message.params || [];
   const target = args[0];
+  if (connection.web && message.method !== "chrome.debugger.detach") {
+    const tab = await chrome.tabs.get(message.method === "dsh.focus" ? target : target?.tabId);
+    if (connection !== socket || !supported(tab, connection)) throw new Error("Tab is outside this DSH browser connection");
+    if (message.method === "chrome.debugger.sendCommand") {
+      const method = args[1];
+      if (method === "DOM.setFileInputFiles" || /^(Browser|Page)\.setDownloadBehavior$/.test(method)
+        || method === "Page.navigate" && !/^https?:\/\//i.test(args[2]?.url || "")) {
+        throw new Error("This action is available for locally paired browsers");
+      }
+    }
+  }
   switch (message.method) {
     case "chrome.debugger.attach": {
       const tab = await chrome.tabs.get(target.tabId);
@@ -91,7 +131,7 @@ async function command(message, connection) {
       if (!supported(tab)) throw new Error("Use a regular web or local file tab; enable Allow access to file URLs in extension details for local pages");
       if (!attached.has(target.tabId)) {
         await chrome.debugger.attach(target, "1.3");
-        if (socket !== connection || stopped) {
+        if (socket !== connection) {
           await chrome.debugger.detach(target).catch(() => {});
           throw new Error("Browser bridge disconnected during attachment");
         }
@@ -125,9 +165,13 @@ function disconnect() {
   const connection = socket;
   socket = undefined;
   pairing = undefined;
+  availableTabs = 0;
   clearInterval(timer);
   clearTimeout(retryTimer);
   clearTimeout(inventoryTimer);
+  const probe = localProbe;
+  localProbe = undefined;
+  probe?.abort();
   connection?.close();
   const tabIds = [...attached];
   attached.clear();
@@ -140,49 +184,96 @@ function disconnect() {
 }
 
 async function updateStatus() {
-  const connected = !!token && socket?.readyState === WebSocket.OPEN && !pairing;
-  const title = stopped ? "\u5df2\u6682\u505c"
-    : pairing ? `\u914d\u5bf9\u4e2d \u00b7 ${pairing.code}`
-      : !token ? "\u672a\u914d\u5bf9" : connected ? "\u5df2\u8fde\u63a5" : "\u7b49\u5f85 DSH";
+  const online = connected();
+  let title = "请选择本地或远程连接";
+  if (connectionMode === "local") {
+    title = pairing ? `配对中 · ${pairing.code}` : online ? "本地已连接" : "等待本地 DSH";
+  } else if (connectionMode === "remote") {
+    title = online ? "远程已连接" : socket?.web ? "正在连接远程 DSH" : "远程 · 未连接";
+  }
   await chrome.action.setTitle({ title: `DSH DoYourWeb - ${title}` });
-  // While unpaired the badge is the code the user compares with the DSH setup page.
-  await chrome.action.setBadgeText({ text: pairing ? pairing.code : connected || stopped ? "" : "OFF" });
+  await chrome.action.setBadgeText({ text: pairing ? pairing.code : connectionMode && !online ? "OFF" : "" });
   await chrome.action.setBadgeBackgroundColor({ color: pairing ? "#b45309" : "#6b7280" });
+}
+
+function scheduleLocalRetry() {
+  if (connectionMode !== "local" || localProbe || socket) return;
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(reconnect, retry);
+  retry = Math.min(30000, retry * 2);
 }
 
 async function connect() {
   await ready;
   await cleanup;
-  if (stopped || socket && [WebSocket.OPEN, WebSocket.CONNECTING].includes(socket.readyState)) return;
+  if (connectionMode !== "local" || localProbe || socket) return;
   clearTimeout(retryTimer);
-  // No token means "please pair me"; the bridge answers with a code to confirm.
+  const probe = new AbortController();
+  localProbe = probe;
+  const targetPort = port;
+  let available = false;
+  try {
+    // Any HTTP response proves that the port is listening. Older hosts return
+    // 405 for HEAD. This check deliberately reads no response body or credentials.
+    await fetch(`http://127.0.0.1:${targetPort}/setup`, {
+      method: "HEAD", mode: "no-cors", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+      signal: AbortSignal.any([probe.signal, AbortSignal.timeout(1500)]),
+    });
+    available = true;
+  } catch { /* An offline local bridge is an ordinary connection state. */ }
+  if (localProbe !== probe) return;
+  localProbe = undefined;
+  if (connectionMode !== "local" || port !== targetPort) return;
+  localOffline = !available;
+  if (!available) {
+    scheduleLocalRetry();
+    return;
+  }
+  // The WebSocket still performs the original extension authentication.
   const protocols = token ? ["dsh-browser", token] : ["dsh-browser"];
-  const connection = new WebSocket(`ws://127.0.0.1:${port}/extension`, protocols);
+  let connection;
+  try { connection = new WebSocket(`ws://127.0.0.1:${targetPort}/extension`, protocols); }
+  catch {
+    localOffline = true;
+    scheduleLocalRetry();
+    return;
+  }
   socket = connection;
   connection.onopen = () => {
     if (socket !== connection) return connection.close();
     retry = 1000;
+    localOffline = false;
     pairing = undefined;
     void updateStatus();
     if (token) void inventory().catch(console.warn);
     timer = setInterval(() => send({ method: "dsh.ping" }, connection), 20000);
   };
-  connection.onmessage = async event => {
+  connection.onmessage = event => receive(event.data, connection);
+  connection.onerror = () => { if (socket === connection) localOffline = true; };
+  connection.onclose = async () => {
+    if (socket !== connection) return;
+    await disconnect();
+    scheduleLocalRetry();
+  };
+}
+
+async function receive(data, connection) {
     if (socket !== connection) return;
     let message;
     try {
-      message = JSON.parse(event.data);
-      if (message.method === "dsh.pairing") {
+      message = JSON.parse(data);
+      if (!connection.web && message.method === "dsh.pairing") {
         pairing = message.params;
         void updateStatus();
         return;
       }
-      if (message.method === "dsh.paired") {
+      if (!connection.web && message.method === "dsh.paired") {
         token = message.params.token;
         port = message.params.port || port;
         pairing = undefined;
         retry = 1000;
         await chrome.storage.local.set({ token, port });
+        if (socket !== connection || connectionMode !== "local") return;
         void updateStatus();
         connection.close();
         return;
@@ -198,16 +289,68 @@ async function connect() {
       diagnostic("extension_response");
       send({ id: message.id, result: result ?? {} }, connection);
     } catch (error) { if (message?.id) send({ id: message.id, error: error.message }, connection); }
-  };
-  connection.onerror = () => {};
-  connection.onclose = async () => {
-    if (socket !== connection) return;
-    await disconnect();
-    if (!stopped && !socket) {
-      retryTimer = setTimeout(() => void connect().catch(console.warn), retry);
-      retry = Math.min(30000, retry * 2);
+}
+
+async function connectWeb({ tabId, origin }) {
+  if (connectionMode !== "remote") throw new Error("请先选择远程模式");
+  const generation = modeGeneration;
+  if (openingWeb === generation || socket?.web) throw new Error("远程连接已打开或正在连接");
+  openingWeb = generation;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (modeGeneration !== generation) return;
+    if (!tab || tab.id !== tabId || tab.incognito || !origin || pageOrigin(tab.url) !== origin) {
+      throw new Error("当前页签已变化，请在 DSH Web 页面打开扩展重试");
     }
-  };
+    const [injected] = await chrome.scripting.executeScript({ target: { tabId }, files: ["web-bridge.js"] });
+    if (modeGeneration !== generation) return;
+    if (!injected?.documentId || injected.frameId !== 0 || injected.result !== origin) {
+      throw new Error("DSH Web 页面已变化，请重新连接");
+    }
+    const channel = chrome.tabs.connect(tabId, { name: WEB_PORT, documentId: injected.documentId });
+    const previous = disconnect();
+    webError = "";
+    const connection = {
+      web: true, tabId, origin, readyState: WebSocket.CONNECTING, maxResponseBytes: LEGACY_WEB_FRAME_LIMIT,
+      send(data) {
+        const frame = responseFits(data, this.maxResponseBytes) ? data : responseOverflow(data);
+        if (frame && responseFits(frame, this.maxResponseBytes)) channel.postMessage({ type: "frame", data: frame });
+      },
+      close() {
+        this.readyState = WebSocket.CLOSED;
+        clearTimeout(deadline);
+        try { channel.postMessage({ type: "close" }); } catch { /* Document left. */ }
+        channel.disconnect();
+      },
+    };
+    socket = connection;
+    const closeWeb = reason => {
+      if (socket !== connection) return;
+      webError = reason;
+      void disconnect().catch(console.warn);
+    };
+    const deadline = setTimeout(() => closeWeb("当前页面没有响应，请确认它是已打开的 DSH Web"), 12000);
+    channel.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError;
+      closeWeb("DSH Web 页面已断开");
+    });
+    channel.onMessage.addListener(message => {
+      if (socket !== connection) return;
+      if (message?.type === "close") return closeWeb(String(message.reason || "DSH Web 页面已断开").slice(0, 240));
+      if (message?.type === "ready" && connection.readyState === WebSocket.CONNECTING) {
+        connection.maxResponseBytes = responseBudget(message.maxResponseBytes);
+        clearTimeout(deadline);
+        connection.readyState = WebSocket.OPEN;
+        void updateStatus();
+        void inventory().catch(console.warn);
+        timer = setInterval(() => send({ method: "dsh.ping" }, connection), 18000);
+      } else if (connection.readyState === WebSocket.OPEN && message?.type === "frame" && typeof message.data === "string"
+        && encoder.encode(message.data).length <= WEB_COMMAND_LIMIT) {
+        void previous.then(() => receive(message.data, connection));
+      }
+    });
+    await updateStatus();
+  } finally { if (openingWeb === generation) openingWeb = undefined; }
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -228,62 +371,93 @@ chrome.runtime.onInstalled.addListener(reconnect);
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === "reconnect") reconnect(); });
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   if (_sender.id !== chrome.runtime.id || (_sender.url && _sender.url !== chrome.runtime.getURL("popup.html"))) return;
-  if (!["status", "toggle", "unpair", "port", "annotate", "manage"].includes(message.type)) return;
+  if (!["status", "set-mode", "unpair", "port", "annotate", "connect-web", "disconnect-web"].includes(message.type)) return;
   void (async () => {
     await ready;
-    if (message.type === "manage") { await chrome.tabs.create({ url: `http://127.0.0.1:${port}/manage` }); respond({ ok: true }); return; }
+    if (message.type === "set-mode") {
+      const next = message.mode;
+      if (next !== null && next !== "local" && next !== "remote") throw new Error("请选择本地或远程模式");
+      if (connectionMode !== next) {
+        const generation = ++modeGeneration;
+        connectionMode = next;
+        localOffline = false;
+        retry = 1000;
+        webError = "";
+        const closing = disconnect();
+        await chrome.storage.local.set({ connectionMode });
+        await closing;
+        if (modeGeneration === generation) await connect();
+      }
+      respond({ ok: true });
+      return;
+    }
+    if (message.type === "connect-web") {
+      await connectWeb(message);
+      respond({ ok: true });
+      return;
+    }
+    if (message.type === "disconnect-web") {
+      if (connectionMode !== "remote") throw new Error("请先选择远程模式");
+      modeGeneration++;
+      webError = "";
+      if (socket?.web) await disconnect();
+      respond({ ok: true });
+      return;
+    }
     if (message.type === "annotate") {
-      if (!token || socket?.readyState !== WebSocket.OPEN || pairing) throw new Error("请先连接 DSH");
+      if (!connected()) throw new Error("请先连接 DSH");
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       fileAccess = await chrome.extension.isAllowedFileSchemeAccess();
       if (!tab || !supported(tab)) throw new Error("请选择网页或本地 HTML；本地页面需在扩展详情中开启“允许访问文件网址”");
       send({ method: "dsh.annotation.start", params: { tabId: tab.id } }); respond({ ok: true }); return;
     }
     if (message.type === "status") {
-      respond({ connected: !!token && socket?.readyState === WebSocket.OPEN && !pairing,
-        availableTabs, controlledTabs: attached.size, stopped, paired: !!token,
+      respond({ connected: connected(),
+        webOrigin: socket?.web ? socket.origin : undefined, webError, localOffline,
+        availableTabs, controlledTabs: attached.size, connectionMode, paired: !!token,
         pairing: pairing === undefined ? undefined : { code: pairing.code, expiresAt: pairing.expiresAt },
         port });
       return;
     }
     if (message.type === "unpair") {
+      if (connectionMode !== "local") throw new Error("请先选择本地模式");
       token = "";
       pairing = undefined;
+      const closing = disconnect();
       await chrome.storage.local.remove(["token"]);
-      await disconnect();
+      await closing;
       await connect();
       await updateStatus();
       respond({ ok: true });
       return;
     }
     if (message.type === "port") {
+      if (connectionMode !== "local") throw new Error("请先选择本地模式");
       const next = Number(message.port);
       if (!Number.isSafeInteger(next) || next < 1 || next > 65535) throw new Error("端口必须是 1-65535 之间的整数");
       port = next;
+      localOffline = false;
+      retry = 1000;
+      const closing = disconnect();
       await chrome.storage.local.set({ port });
-      await disconnect();
+      await closing;
       await connect();
       respond({ ok: true });
       return;
     }
-    stopped = message.stopped === true;
-    await chrome.storage.local.set({ stopped });
-    if (stopped) await disconnect(); else await connect();
-    await updateStatus();
-    respond({ ok: true });
   })().catch(error => respond({ error: error.message }));
   return true;
 });
 
 // MV3 service workers register listeners synchronously and cannot use top-level await.
 ready = (async () => {
-  const stored = await chrome.storage.local.get(["profile", "stopped", "token", "port"]);
+  const stored = await chrome.storage.local.get(["profile", "connectionMode", "token", "port"]);
   profile = stored.profile || crypto.randomUUID();
   // Session storage survives worker suspension, but never a full browser restart.
   const session = await chrome.storage.session.get(["browserSession"]);
   browserSession = session.browserSession || crypto.randomUUID();
   await chrome.storage.session.set({ browserSession });
-  stopped = stored.stopped === true;
+  connectionMode = ["local", "remote"].includes(stored.connectionMode) ? stored.connectionMode : null;
   token = stored.token || config.token || "";
   port = stored.port || config.port || 43187;
   await chrome.storage.local.set({ profile });

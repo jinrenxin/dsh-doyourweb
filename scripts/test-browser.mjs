@@ -1,6 +1,6 @@
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, mkdir, writeFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,7 +12,7 @@ import { serialize } from "../src/output.js";
 import { parseRef } from "../src/protocol.js";
 import { Annotations } from "../src/annotations.js";
 
-const home = await mkdtemp(path.join(os.tmpdir(), "dsh-browser-test-"));
+const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "dsh-browser-test-")));
 const favicon = await readFile(new URL("../extension/icons/icon-16.png", import.meta.url));
 const webmcpFixture = await readFile(new URL("../test/fixtures/webmcp.html", import.meta.url), "utf8");
 const uploadServer = createServer((_req, response) => {
@@ -58,6 +58,7 @@ async function configurePort(port) {
   const popup = await browser.newPage();
   try {
     await popup.goto(`chrome-extension://${bridge.id}/popup.html`);
+    await popup.click("#mode-local");
     await popup.getByText("连接设置", { exact: true }).click();
     await popup.fill("#port", String(port));
     await popup.click("#save-port");
@@ -378,7 +379,14 @@ try {
   ] });
   assert.equal(soft.completed.length, 2, JSON.stringify(soft));
   await page.goto(fixtureUrl);
-  const stopRead = await engine.read(tab.ref);
+  let stopRead;
+  // The fixture's CDP relay may observe the execution-context change after goto resolves.
+  try { stopRead = await engine.read(tab.ref); }
+  catch (error) {
+    if (!error.message.includes("Execution context was destroyed")) throw error;
+    await page.locator("#save").waitFor();
+    stopRead = await engine.read(tab.ref);
+  }
   const stopping = engine.act(tab.ref, { snapshot: stopRead.snapshot, observe: "summary", steps: [
     { op: "click", selector: "#save" }, { op: "wait", selector: "#never", timeout: 8000 }, { op: "fill", selector: "#name", value: "must not run" },
   ] });
@@ -471,6 +479,11 @@ try {
     assert.equal(await webPage.locator("#counter").textContent(), "5", "cancelled and blocked calls must not change the counter");
     const stale = await webmcp.list(webTab.ref, { query: "read_counter" });
     await webPage.reload();
+    const currentEpoch = await webPage.evaluate(() => performance.timeOrigin);
+    // Wait for the relay to observe the same document as the fixture driver.
+    await engine.withPage(webTab.ref, async relayedPage => {
+      await relayedPage.waitForFunction(epoch => performance.timeOrigin === epoch, currentEpoch, { timeout: 4000 });
+    });
     await assert.rejects(webmcp.call(webTab.ref, { catalog: stale.catalog, name: "read_counter", arguments: {} }), /stale/i);
     await webPage.close();
     engine.snapshot = snapshot;
@@ -637,7 +650,7 @@ try {
   await new Promise(resolve => server.close(resolve));
   await new Promise(resolve => uploadServer.close(resolve));
   // Only the fresh disposable directory returned by mkdtemp is removed.
-  assert.equal(path.dirname(path.resolve(home)), path.resolve(os.tmpdir()));
+  assert.equal(path.dirname(home), await realpath(os.tmpdir()));
   assert.ok(path.basename(home).startsWith("dsh-browser-test-"));
   await rm(home, { recursive: true, force: true });
 }

@@ -1,4 +1,5 @@
 import { clip } from "./output.js";
+import { WEB_FRAME_LIMIT, responseFits } from "../extension/remote-limits.js";
 
 export const SCHEME = "dsh-browser://";
 export const PACKAGE = "dsh-doyourweb";
@@ -83,11 +84,11 @@ function result(name, fields) {
 }
 
 const invocations = [
-  { method: "list", parameters: request("browserTabs/list", { query: "string" }),
+  { method: "list", parameters: request("browserTabs/list", { query: "string", webKey: "string", sessionId: "string" }),
     result: result("browserTabs/list", { tabs: "array", connected: "boolean" }) },
   { method: "setup", parameters: request("browserTabs/setup", {}),
     result: result("browserTabs/setup", { url: "string", extensionPath: "string" }) },
-  { method: "focus", parameters: request("browserTabs/focus", { ref: "string" }),
+  { method: "focus", parameters: request("browserTabs/focus", { ref: "string", webKey: "string" }),
     result: result("browserTabs/focus", { ok: "boolean" }) },
   { method: "apps", parameters: request("browserTabs/apps", { query: "string" }),
     result: result("browserTabs/apps", { apps: "array", error: "string" }) },
@@ -95,8 +96,8 @@ const invocations = [
     result: result("browserTabs/annotationSession", { ok: "boolean", drafts: "array" }) },
   { method: "manage", parameters: request("browserTabs/manage", {}),
     result: result("browserTabs/manage", { url: "string" }) },
-  { method: "diagnostics", parameters: request("browserTabs/diagnostics", { clear: "boolean", enabled: "boolean" }),
-    result: result("browserTabs/diagnostics", { enabled: "boolean", capacity: "number", events: "array", version: "string" }) },
+  { method: "diagnostics", parameters: request("browserTabs/diagnostics", { clear: "boolean", enabled: "boolean", webKey: "string" }),
+    result: result("browserTabs/diagnostics", { enabled: "boolean", capacity: "number", events: "array", version: "string", transfer: "object" }) },
 ];
 
 export const descriptors = invocations.map(({ method, parameters, result: codec }) => ({
@@ -108,8 +109,19 @@ export const descriptors = invocations.map(({ method, parameters, result: codec 
   result: codec,
 }));
 
-export const remoteContribution = { package: PACKAGE, descriptors };
+const webLink = {
+  id: `${PACKAGE}#doyourwebLink/connect`, service: "doyourwebLink", namespace: "doyourwebLink", method: "connect",
+  mode: "stream", invocation: { kind: "direct" }, parameters: request("doyourwebLink/connect", {}),
+  cancellation: { parameter: "signal" },
+  result: result("doyourwebLink/connect", { type: "string", key: "string", data: "string", maxResponseBytes: "number" }),
+  uplink: { codec: strictCodec("doyourwebLink/connect:frame", value => {
+    if (typeof value !== "string" || !responseFits(value, WEB_FRAME_LIMIT)) throw new TypeError("Invalid browser page frame");
+    return value;
+  }) },
+};
+
+export const remoteContribution = { package: PACKAGE, descriptors: [...descriptors, webLink] };
 export const hostContribution = {
-  package: PACKAGE, face: "host", schemas: [], invocations: descriptors,
+  package: PACKAGE, face: "host", schemas: [], invocations: [...descriptors, webLink],
   model: { services: [], events: [], objects: [] },
 };

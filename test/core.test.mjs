@@ -438,7 +438,7 @@ test("conversation grants accumulate, stay bounded, and survive a restart", asyn
   }
 });
 
-test("client uses native @ source and synchronous slash command contract", async () => {
+test("client uses the native @ source and inserts browser references synchronously", async () => {
   const sources = [];
   const ctx = { effect: fn => fn(), inputTriggers: { registerSource: source => sources.push(source) },
     remote: { $mount: () => () => {}, browserTabs: { list: async () => ({ ok: true, value: { tabs: [
@@ -482,7 +482,7 @@ test("client resolves the Remote namespace Cordis refuses as an uninjected prope
   assert.match(missing[0].description, /not registered by the DSH host/);
 });
 
-test("both menus show existing tabs with supported icons and preserve other sources", async () => {
+test("@ shows existing tabs and DoYourWeb adds no slash sources", async () => {
   const BrowserIcon = () => null;
   const TabIcon = () => null;
   const builtin = { trigger: "/", name: "command" };
@@ -493,17 +493,16 @@ test("both menus show existing tabs with supported icons and preserve other sour
       value: { tabs: [tab], connected: true } }) } } };
   applyClient(ctx, { browserIcon: BrowserIcon, tabIcon: () => TabIcon });
   assert.equal(sources[0], builtin);
-  for (const trigger of ["@", "/"]) {
-    const source = sources.find(item => item.trigger === trigger && item !== builtin);
-    const candidates = await source.candidates({}, { query: "" });
-    const candidate = candidates.find(item => item.name === "Example");
-    assert.ok(candidate, `${trigger} should include existing tabs`);
-    assert.equal(candidate.icon, TabIcon);
-    const picked = source.onPick({ candidate });
-    assert.equal(picked.insert.source, "browser-tabs");
-    assert.equal(picked.insert.appearance, "file");
-    assert.deepEqual(mentions(picked.insert.ref), [tab.ref]);
-  }
+  assert.deepEqual(sources.filter(item => item.trigger === "/"), [builtin]);
+  const source = sources.find(item => item.trigger === "@" && item.name === "browser-tabs");
+  const candidates = await source.candidates({}, { query: "" });
+  const candidate = candidates.find(item => item.name === "Example");
+  assert.ok(candidate);
+  assert.equal(candidate.icon, TabIcon);
+  const picked = source.onPick({ candidate });
+  assert.equal(picked.insert.source, "browser-tabs");
+  assert.equal(picked.insert.appearance, "file");
+  assert.deepEqual(mentions(picked.insert.ref), [tab.ref]);
 });
 
 test("an offline browser or failed RPC exposes setup instead of an empty menu", async () => {
@@ -519,7 +518,7 @@ test("an offline browser or failed RPC exposes setup instead of an empty menu", 
   const originalWindow = globalThis.window;
   globalThis.window = { open: (...args) => opened.push(args) };
   try {
-    for (const source of sources.filter(source => ["browser-tabs", "browser-setup"].includes(source.name))) {
+    for (const source of sources.filter(source => source.name === "browser-tabs")) {
       const items = await source.candidates({}, { query: "" });
       assert.equal(items.length, 1);
       assert.equal(items[0].icon, BrowserIcon);
@@ -528,7 +527,7 @@ test("an offline browser or failed RPC exposes setup instead of an empty menu", 
       assert.equal(picked instanceof Promise, false, "DSH does not await onPick");
       await Promise.resolve();
     }
-    assert.equal(opened.length, 2);
+    assert.equal(opened.length, 1);
     response = { ok: false, error: { message: "Host disconnected" } };
     const failed = await sources[0].candidates({}, { query: "" });
     assert.match(failed[0].description, /Host disconnected/);

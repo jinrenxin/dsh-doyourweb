@@ -6,7 +6,7 @@ import path from "node:path";
 import { chromium } from "playwright-core";
 import { installAnnotator } from "../extension/annotator.js";
 
-test("annotation collapse, edge storage and restoration preserve drafts without intercepting the page", {
+test("annotation stays expanded and docking keeps the restore button visible without intercepting the page", {
   skip: !existsSync(chromium.executablePath()) && "Chromium is not installed",
 }, async t => {
   const browser = await chromium.launch({ headless: true });
@@ -41,20 +41,37 @@ test("annotation collapse, edge storage and restoration preserve drafts without 
   };
   const control = label => `button[title="${label}"]`;
   const box = () => page.locator('[data-dsh-annotation="toolbar"]').boundingBox();
+  async function checkDocked(side) {
+    const result = await inspect(".restore", element => {
+      const bounds = element.getBoundingClientRect();
+      const width = document.documentElement.clientWidth;
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      const label = text.getBoundingClientRect();
+      return { left: bounds.left, right: width - bounds.right, complete: label.left >= bounds.left && label.right <= bounds.right };
+    });
+    assert.equal(result[side], 16, `the docked button has a 16px gap on the ${side}`);
+    assert.ok(result.complete, "the entire 批注 label must fit inside the button");
+  }
+  await install(false);
+  assert.equal(await inspect("section", element => element.hidden), false, "the panel opens expanded without a draft");
+  assert.deepEqual(await inspect("nav", element => [...element.querySelectorAll("button")].map(button => button.textContent)), ["批注", "收纳", ""]);
   await install(true);
+  await page.keyboard.press("Escape");
+  assert.equal(await inspect('button[aria-pressed]', element => element.getAttribute("aria-pressed")), "false");
+  assert.equal(await inspect("section", element => element.hidden), false);
+  await click(control("选择页面元素并批注"));
   await page.locator("#subject").click();
   assert.equal(await page.locator("#subject").getAttribute("data-clicks"), null, "picking must not activate the page");
   await inspect("textarea", element => { element.value = "保留这个未完成批注"; });
   await inspect("input", element => { element.checked = true; });
   const draft = await inspect("textarea", element => element.value);
 
-  await click(control("收起编辑区，保留批注工具栏"));
-  assert.equal(await inspect("section", element => element.hidden), true);
-  assert.equal(await inspect("strong", element => element.hidden), false, "collapse retains the toolbar identity");
-  await click(control("展开批注编辑区"));
+  await page.keyboard.press("Escape");
   assert.equal(await inspect("section", element => element.hidden), false);
   assert.equal(await inspect("textarea", element => element.value), draft);
   assert.equal(await inspect("code", element => element.textContent), "#subject");
+  assert.equal(await inspect("textarea", element => element.getRootNode().activeElement === element), true);
 
   const grip = await inspect("strong", element => { const box = element.getBoundingClientRect(); return { x: box.x + 10, y: box.y + 8 }; });
   await page.mouse.move(grip.x, grip.y); await page.mouse.down();
@@ -63,7 +80,7 @@ test("annotation collapse, edge storage and restoration preserve drafts without 
   await click(control("收纳到页面边缘，保留未完成批注"));
   const stored = await box();
   assert.ok(stored.width < 90 && stored.height < 60, "storage leaves only the edge button");
-  assert.ok(stored.x === 0 || stored.x + stored.width === 1280);
+  await checkDocked("right");
   await page.locator("#subject").click();
   assert.equal(await page.locator("#subject").getAttribute("data-clicks"), "1");
   await page.keyboard.press("Enter");
@@ -115,14 +132,22 @@ test("annotation collapse, edge storage and restoration preserve drafts without 
       `floating editor fits ${width}px viewport`);
     if (process.env.DSH_TEST_ARTIFACTS && width === 390) await page.screenshot({ path: path.join(process.env.DSH_TEST_ARTIFACTS, "annotation-mobile.png") });
   }
+  await page.setViewportSize({ width: 960, height: 620 });
+  const leftGrip = await inspect("strong", element => { const box = element.getBoundingClientRect(); return { x: box.x + 10, y: box.y + 8 }; });
+  await page.mouse.move(leftGrip.x, leftGrip.y); await page.mouse.down();
+  await page.mouse.move(16, leftGrip.y, { steps: 5 }); await page.mouse.up();
   await click(control("收纳到页面边缘，保留未完成批注"));
+  await checkDocked("left");
+  await page.setViewportSize({ width: 320, height: 620 });
+  await checkDocked("left");
   // This is the same draft handoff used when the annotation CDP binding detaches.
-  await page.evaluate(() => { const ui = window.__dshAnnotationToolbar; const draft = ui.draft(); ui.close(); window.__dshAnnotationDraft = draft; });
+  await page.evaluate(() => { const ui = window.__dshAnnotationToolbar; const draft = { ...ui.draft(), collapsed: true }; ui.close(); window.__dshAnnotationDraft = draft; });
   await install(false);
   assert.equal(await inspect(".restore", element => element.hidden), false);
   assert.equal(await inspect("textarea", element => element.value), "窄屏上的未完成草稿");
   await click(".restore");
   assert.equal(sent.length, 2, "restoration never submits a draft");
+  assert.equal(await inspect("section", element => element.hidden), false, "old collapsed flags do not hide the editor");
   await click(control("选择页面元素并批注"));
   await page.locator("h1").click();
   assert.equal(await inspect("textarea", element => element.value), "", "choosing a new element starts a separate draft");

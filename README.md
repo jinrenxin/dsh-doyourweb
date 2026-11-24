@@ -25,11 +25,13 @@ Browser tasks often depend on pages you have already opened and accounts you hav
 
 The project has two parts: a DSH plugin and a companion Manifest V3 extension. The plugin adds browser references to the native `@` and `/` menus; the extension supplies tab metadata and browser control. Once paired, the extension reconnects in the background without keeping its popup open.
 
-Current version: **0.2.3** for both the package and browser extension. See the [changelog](CHANGELOG.md).
+Current preview: **0.2.4-web.6**. See the [changelog](CHANGELOG.md).
+
+For a paired DSH Web page on another computer, open the DoYourWeb extension popup, choose **远程** (remote), then **连接此 DSH 网页** (connect this DSH page), and confirm the displayed origin. Use the chat's browser-tab mentions while keeping that DSH Web tab open. The preview targets DSH 0.2.2-rc.5 and uses the existing `/api/remote.mux` connection. File-path operations still require local pairing. Responses support up to 3 MiB with a sufficiently sized Gateway inbox. Update both the plugin and extension; on the Host, open Browser → Diagnostics → Local Gateway settings and confirm the recommended 5 MiB inbox, then reconnect. Oversized PNG captures retry once as a JPEG at CSS-pixel scale. See the [remote connection steps](README.zh-CN.md#在另一台电脑连接-dsh-web).
 
 ## 02 · Preview
 
-1. Use `/browser` to open the connection page and locate the extension folder.
+1. Open **Browser** in the DSH sidebar and use **Connection settings** to locate the extension folder.
 2. Load the extension in Chrome or Edge, then approve its matching four-digit pairing code.
 3. Open **Browser** from the left navigation, or use `@`, to add an existing page to the current chat draft. Send the draft when ready.
 
@@ -70,7 +72,7 @@ There is no public hosted demo. After the DSH plugin starts, its default local c
 | Element annotations | Stage multiple comments with selectors, styles, bounds and optional crops; edit or delete staged notes. The session-bound queue survives collapse, docking and reattachment. Confirm notes into the chat draft, then send from chat. |
 | Running apps | Search visible Windows application windows with `@`, with cached program icons. References include process lifetime and window identity. |
 | MCP / CLI | Known official connectors, MCP Registry and npm CLI discovery, stdio / Streamable HTTP, and reviewed custom configurations. |
-| Installation approval | Native DSH questions or a local `/apps` page; exact package versions and npm lifecycle scripts disabled. Optional repeat-install bypass is restricted to reviewed, trusted sources. |
+| Installation approval | Native DSH questions or the app manager in the Browser panel. Package versions are pinned and npm lifecycle scripts are disabled. Optional repeat-install bypass is restricted to reviewed, trusted sources. |
 | Desktop fallback | Cua Driver MCP, bounded text-only reads by default, on-demand images, cached checks and automatic launch for selected apps and explicit stops for repeated polling. |
 | Mouse input | `app_mouse` batches up to 8 clicks, double/right clicks, scrolls and drags from one visual snapshot; separate foreground approval. |
 
@@ -154,16 +156,16 @@ In DSH, open **Plugins > Add Plugin** and enter the **absolute path to this buil
 
 First install and enable `dsh-doyourweb` in DSH **Plugins > Add plugin**, then connect the companion browser extension, then reference a page in chat. These are separate steps; installing the plugin does not install or pair the extension.
 
-Once enabled, **Browser** in the left navigation opens the page panel; **Connection settings** opens pairing. Alternatively, type `/browser` in the composer and select **Browser**. The `@` menu should offer the browser setup candidate even before the extension is installed or connected. After pairing, use the panel or `@page title` to reference a page.
+Once enabled, **Browser** in the left navigation opens the page panel; **Connection settings** opens pairing. The `@` menu should offer the browser setup candidate even before the extension is installed or connected. After pairing, use the panel or `@page title` to reference a page.
 
-If both the navigation entry and `/browser` candidate are missing, check that the plugin is installed and enabled, fully quit DSH including the system tray, then restart. If still missing, report the full DSH build, plugin version, missing entry location and loading errors. If the entry shows **Not connected**, open setup and follow the pairing steps below. For **Service unavailable**, inspect plugin loading errors and the local bridge service before retrying pairing.
+If the Browser navigation entry is missing, check that the plugin is installed and enabled, fully quit DSH including the system tray, then restart. If still missing, report the full DSH build, plugin version, missing entry location and loading errors. If the entry shows **Not connected**, open setup and follow the pairing steps below. For **Service unavailable**, inspect plugin loading errors and the local bridge service before retrying pairing.
 
-1. Enter `/browser` in DSH and open the local connection page.
+1. Open **Browser** in the DSH sidebar and use **Connection settings** to locate the extension folder.
 2. Open `edge://extensions` or `chrome://extensions`, enable developer mode, and load the project's `extension/` folder as an unpacked extension.
-3. Compare the extension's four-digit badge code with the pending request on the connection page, then approve it.
+3. Open the extension popup, choose **本地** (local), then click **打开本地配对页** (open local pairing). Match the four-digit code and approve the request.
 4. Return to DSH, select a tab with `@`, and send your request.
 
-The extension popup and pairing page do not need to remain open. Installing the DSH plugin does not install the browser extension automatically.
+After a fresh install or upgrade, choose a mode before connecting. Local mode reconnects automatically and keeps existing pairing and port settings. Remote mode stays selected when the page disconnects. The extension popup and pairing page do not need to remain open. Installing the DSH plugin does not install the browser extension automatically.
 
 After upgrading the DSH plugin, fully quit DSH from its tray/background process and relaunch it so the new host module is loaded.
 
@@ -183,7 +185,7 @@ The data directory is `<DSH_HOME>/browser-tabs/`, or `~/.dsh/browser-tabs/` when
 
 ### Usage
 
-The left navigation's **浏览器** button opens the native right panel with pages, apps and diagnostics. Clicking an item inserts a reference into the current draft; it does not send it. The `@` menu remains available. Page/app context, annotations and explicitly referenced logs display as compact expandable chips while preserving their full model payload. Diagnostics stay in local memory (600 metadata entries), can be paused, cleared or exported, and only enter a draft when you choose to reference them. The annotation toolbar can collapse its editor or park at the page edge; parking stops picking and keeps the unfinished note and position for restoration.
+The left navigation's **浏览器** button opens the native right panel with pages, apps and diagnostics. Clicking an item inserts a reference into the current draft; it does not send it. The `@` menu remains available. Page/app context, annotations and explicitly referenced logs display as compact expandable chips while preserving their full model payload. Diagnostics stay in local memory (600 metadata entries), can be paused, cleared or exported, and only enter a draft when you choose to reference them. The annotation panel opens expanded. Parking stops element selection and leaves a restore button inset from the page edge. The button restores the unfinished note and panel position.
 
 After referencing a page, you can ask:
 
@@ -208,7 +210,7 @@ After installing or upgrading, fully exit DSH from the system tray, restart it, 
 
 - **Annotations:** choose “批注当前页面” in the extension popup, or ask DSH to enable annotations on a referenced tab. Pick an element, write a comment, then press Enter or click “加入聊天草稿”. It appends to the target chat draft with an optional image attachment. Drag the toolbar as needed, collect multiple annotations, then press Enter in chat to send them together. Shift+Enter inserts a newline. The plugin keeps no annotation files or library. Controlled pages also show a top-right annotation button.
 - **Apps:** select a running application with `@Unity` or another program name. DSH discovers connectors with `app_discover`, requests connection/installation through `app_connect`, then invokes MCP tools or CLI arguments with `app_call`. A connector found outside discovery can be proposed with its source documentation for human review.
-- **Management:** `/apps` opens the local application, connector and approval manager. It need not remain open. Files, folders and conversations in `@` each show three previews with expand/collapse controls; individual folders retain native navigation.
+- **Management:** Open the Browser panel and select **Apps → App management** to manage local applications, connectors and approvals. It need not remain open. Files, folders and conversations in `@` each show three previews with expand/collapse controls; individual folders retain native navigation.
 - **Fallback:** `app_desktop` uses upstream Cua Driver when structured tools cannot cover the task. Default reads return bounded controls without screenshots. Use `screenshot: true` only for visual grounding; `app_mouse` then supports up to 8 known-target clicks, scrolls or drags without intermediate captures. Missing windows and repeated inspections return `stop: true`. It does not bypass OS permissions.
 
 See [installation policy, Unity requirements and limitations](docs/annotations-and-apps.md#english).

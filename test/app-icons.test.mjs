@@ -29,11 +29,11 @@ test("failed icon reads retain app candidates without repeated extraction or rem
   assert.equal((await invalid.decorate(apps))[0].icon, undefined);
 });
 
-test("@ app candidates use the program icon while app management uses the generic icon", async () => {
+test("@ app candidates keep their program icon and the app management slash source is gone", async () => {
   const sources = [], generic = () => null, specific = () => null;
   const app = { ref: "dsh-app://00000000-0000-0000-0000-000000000000/123456789012345678901234", name: "Editor", title: "Window", icon: png };
   const remote = { apps: async () => ({ ok: true, value: { apps: [app] } }) };
-  applyClient({ effect: fn => fn(), remote: { $mount() {} }, get: () => remote,
+  applyClient({ effect: fn => fn(), remote: { $mount() {} }, get: name => name === "connection" ? { isLoopback: true } : remote,
     inputTriggers: { registerSource: source => sources.push(source) } }, {
     browserIcon: () => null, appIcon: generic, applicationIcon: item => { assert.equal(item.icon, png); return specific; },
   });
@@ -42,6 +42,32 @@ test("@ app candidates use the program icon while app management uses the generi
   assert.equal(candidate.icon, specific);
   assert.equal(source.onPick({ candidate }).insert.source, "desktop-apps");
   assert.equal(candidate.value.includes(png), false);
-  const [manage] = await sources.find(s => s.name === "doyourweb-manage").candidates({}, {});
-  assert.equal(manage.icon, generic);
+  assert.equal(sources.some(s => s.name === "doyourweb-manage"), false);
+});
+
+test("remote @ queries never fetch Host desktop apps and still list browser tabs", async () => {
+  for (const connection of [{ isLoopback: false }, undefined]) {
+    const sources = [];
+    let appRequests = 0;
+    const service = {
+      async apps() { appRequests++; return { ok: true, value: { apps: [] } }; },
+      async list() {
+        return { ok: true, value: { connected: true, tabs: [
+          { ref: "dsh-browser://web-fixture/1", title: "Remote browser tab", url: "https://example.test/", browser: "Chrome" },
+        ] } };
+      },
+    };
+    applyClient({
+      effect: fn => fn(), remote: { $mount() {} },
+      get: name => name === "connection" ? connection : service,
+      inputTriggers: { registerSource: source => sources.push(source) },
+    }, { browserIcon() {}, tabIcon() {} });
+    const apps = sources.find(source => source.name === "desktop-apps");
+    for (const query of ["", "应用", "Editor"]) {
+      assert.deepEqual(await apps.candidates({}, { query }), []);
+    }
+    assert.equal(appRequests, 0);
+    const [tab] = await sources.find(source => source.name === "browser-tabs").candidates({}, { query: "" });
+    assert.equal(tab.name, "Remote browser tab");
+  }
 });

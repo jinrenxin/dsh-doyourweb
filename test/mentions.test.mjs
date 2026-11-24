@@ -154,7 +154,7 @@ test("app inventory preserves multiple windows, minimized apps and foreground or
 
 test("application mention labels identify both the executable and selected window", async () => {
   const sources = [];
-  applyClient({ effect: fn => fn(), inputTriggers: { registerSource: source => sources.push(source) }, remote: { $mount() {} }, get: () => ({ apps: async () => ({ ok: true, value: { apps: [windowRow({ ref: "dsh-app://fixture/window", product: "Unity Tools", displayName: "Unity Editor" })] } }) }) }, { browserIcon() {}, tabIcon() {} });
+  applyClient({ effect: fn => fn(), inputTriggers: { registerSource: source => sources.push(source) }, remote: { $mount() {} }, get: name => name === "connection" ? { isLoopback: true } : ({ apps: async () => ({ ok: true, value: { apps: [windowRow({ ref: "dsh-app://fixture/window", product: "Unity Tools", displayName: "Unity Editor" })] } }) }) }, { browserIcon() {}, tabIcon() {} });
   const source = sources.find(source => source.name === "desktop-apps"); const [item] = await source.candidates({}, { query: "Unity" });
   assert.equal(item.name, "Unity Editor"); assert.equal(item.description, "Scene");
   assert.equal(source.onPick({ candidate: item }).insert.label, "Unity Editor · Scene");

@@ -11,7 +11,7 @@
 1. 在项目中执行 `npm ci`、`npm run build`。
 2. 在 DSH 的“插件 → 添加插件”填入当前项目绝对路径。旧版插件与本地版不能同时使用同一端口。
 3. 从托盘完全退出 DSH 后重启，在浏览器扩展管理页重新加载 `extension/`。
-4. 浏览器控制继续使用 `/browser`；新增的 `/apps` 打开本机应用、连接器和安装确认管理页。默认地址为 `http://127.0.0.1:43187/manage`，端口跟随插件配置。
+4. 连接从扩展弹窗选择本地或远程模式。通过 DSH「浏览器」侧栏的「应用」页进入本机应用、连接器和安装确认管理页。默认地址为 `http://127.0.0.1:43187/manage`，端口跟随插件配置。
 
 插件本身不需要额外开发服务器，也不需要单独的模型 API Key。浏览器扩展只负责页面控制；运行程序的枚举、连接器和安装由 DSH 主机插件处理。
 
@@ -63,7 +63,7 @@ Registry 和 npm 只是发现来源，不保证包安全，也不证明连接器
 
 ## 安装与授权
 
-已安装、无需补充配置的本地 MCP 直接连接；安装、新提出的配置、远程端点与桌面驱动访问需要批准。支持 DSH 原生 `userQuestions` 提问；当前界面没有该服务时返回待批准请求，由你在 `/apps` 的“连接请求”中处理。模型工具没有批准参数，网页文字也不能提供批准。
+已安装、无需补充配置的本地 MCP 直接连接；安装、新提出的配置、远程端点与桌面驱动访问需要批准。支持 DSH 原生 `userQuestions` 提问；当前界面没有该服务时返回待批准请求，由你在应用管理的「连接请求」中处理。模型工具没有批准参数，网页文字也不能提供批准。
 
 支持的安装方式：
 
@@ -166,7 +166,7 @@ MCP、CLI 或桌面操作超时后，可能已经发生修改。插件记录不�
 
 ## English
 
-Version `0.1.3` supports installation from npm as `dsh-doyourweb`, or from a locally built project directory. Fully exit DSH from the system tray, restart it, and reload the Chrome/Edge extension after an upgrade. Do not run two plugin copies on the same port. `/apps` opens the local manager; `/browser` remains the pairing entry.
+Version `0.1.3` supports installation from npm as `dsh-doyourweb`, or from a locally built project directory. Fully exit DSH from the system tray, restart it, and reload the Chrome/Edge extension after an upgrade. Do not run two plugin copies on the same port. Open the local manager from the Browser panel’s Apps tab. Start browser pairing from the extension popup.
 
 **Annotations:** open the target DSH conversation, then choose “批注当前页面” in the extension popup or “批注” on a controlled page. Pick an element, write a comment and press Enter or click “加入聊天草稿”. It appends to the target chat draft with an optional cropped image. Drag the toolbar and collect multiple annotations; press Enter in chat to send them together. Shift+Enter inserts a newline; no separate annotation files or `@` library are kept. DSH retains the normal message and attachment. Multiple distinct open DSH conversations require an explicit `browser_annotate` call from the destination conversation. Metadata includes URL, selector, selected computed styles, visible text and bounds, not input values. It is historical context, not a source-code mapping. Cross-origin frame selection and document-root Shadow DOM selectors are limited. Idle detach removes the toolbar and retains an unsent comment draft only in the original page. Image attachments require an image-capable model; delivery errors retain the comment.
 

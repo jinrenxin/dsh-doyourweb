@@ -641,7 +641,7 @@ test("management API rejects cross-origin, missing key and wrong content type", 
 test("@ exposes applications but no longer exposes a stored annotation library", async () => {
   const sources = []; const app = { ref: "dsh-app://00000000-0000-0000-0000-000000000000/123456789012345678901234", name: "Unity", title: "Editor", pid: 42 };
   const service = { apps: async () => ({ ok: true, value: { apps: [app] } }), annotations: async () => ({ ok: true, value: { annotations: [{ ref: "dsh-annotation://00000000-0000-0000-0000-000000000000", comment: "Fix button", selector: "#save" }] } }) };
-  applyClient({ effect: fn => fn(), remote: { $mount: () => {} }, get: () => service, inputTriggers: { registerSource: source => sources.push(source) } }, { browserIcon: () => null, tabIcon: () => () => null });
+  applyClient({ effect: fn => fn(), remote: { $mount: () => {} }, get: name => name === "connection" ? { isLoopback: true } : service, inputTriggers: { registerSource: source => sources.push(source) } }, { browserIcon: () => null, tabIcon: () => () => null });
   for (const name of ["desktop-apps"]) {
     const source = sources.find(s => s.name === name); const [item] = await source.candidates({}, {});
     assert.equal(source.onPick({ candidate: item }).insert.source, name);

@@ -19,7 +19,6 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
   const nav = document.createElement("nav");
   const brand = document.createElement("strong"); brand.textContent = title;
   const select = document.createElement("button"); select.textContent = "批注"; select.title = "选择页面元素并批注";
-  const collapse = document.createElement("button"); collapse.textContent = "收起"; collapse.title = "收起编辑区，保留批注工具栏"; collapse.setAttribute("aria-expanded", "true");
   const dock = document.createElement("button"); dock.textContent = "收纳"; dock.title = "收纳到页面边缘，保留未完成批注";
   const close = document.createElement("button"); close.textContent = "关闭"; close.title = "关闭批注工具并清除未完成批注";
   const icon = (button, path) => {
@@ -30,8 +29,8 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
   icon(select, "m4 16-1 5 5-1L20 8l-4-4zM13 7l4 4");
   icon(dock, "M3 4v16M8 12h13m-5-5 5 5-5 5");
   close.setAttribute("aria-label", "关闭批注工具并清除未完成批注"); close.textContent = ""; icon(close, "m6 6 12 12M6 18 18 6");
-  nav.append(brand, select, collapse, dock, close);
-  const panel = document.createElement("section"); panel.hidden = true;
+  nav.append(brand, select, dock, close);
+  const panel = document.createElement("section");
   const heading = document.createElement("h2"); heading.textContent = "页面批注";
   const target = document.createElement("code");
   const comment = document.createElement("textarea"); comment.placeholder = "填写这个元素需要修改的地方"; comment.maxLength = 4000; comment.setAttribute("aria-label", "批注内容");
@@ -44,23 +43,32 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
   const stash = document.createElement("button"); stash.textContent = "暂存"; stash.title = "暂存当前批注，稍后继续编辑";
   const hint = document.createElement("small"); hint.textContent = "Enter 加入聊天草稿 · Shift+Enter 换行";
   const editor = document.createElement("div");
+  const empty = document.createElement("small"); empty.textContent = "点击「批注」后选择页面元素。";
   const drafts = window.__dshAnnotationDraft?.notes || [];
   const draftList = document.createElement("div"); draftList.className = "draft-list";
   const draftHeading = document.createElement("small");
-  footer.append(label, stash, save); editor.append(target, comment, footer, hint); panel.append(heading, editor, draftHeading, draftList);
+  footer.append(label, stash, save); editor.append(target, comment, footer, hint); panel.append(heading, empty, editor, draftHeading, draftList);
   const status = document.createElement("output"); status.setAttribute("aria-live", "polite");
   const restore = document.createElement("button"); restore.className = "restore"; restore.textContent = "批注"; restore.title = "恢复批注浮窗与未完成草稿"; restore.setAttribute("aria-label", "恢复批注浮窗"); restore.hidden = true;
   root.append(nav, panel, status, restore);
   document.documentElement.append(host);
   nav.style.touchAction = "none"; nav.style.cursor = "grab"; brand.title = "拖动浮窗";
-  let dragging, docked = false, collapsed = false, expandedPosition;
+  let dragging, docked = false, expandedPosition;
+  const edgeInset = 16;
+  const viewportWidth = () => document.documentElement.clientWidth || innerWidth;
   function position(x, y) {
     const box = host.getBoundingClientRect();
     host.style.right = "auto";
-    host.style.left = `${Math.max(0, Math.min(x, innerWidth - box.width))}px`;
+    host.style.left = `${Math.max(0, Math.min(x, viewportWidth() - box.width))}px`;
     host.style.top = `${Math.max(0, Math.min(y, innerHeight - box.height))}px`;
   }
-  function keepVisible() { const box = host.getBoundingClientRect(); position(docked ? (dockSide === "left" ? 0 : innerWidth - box.width) : box.x, box.y); }
+  function keepVisible() {
+    const box = host.getBoundingClientRect();
+    const width = viewportWidth();
+    const inset = Math.min(edgeInset, Math.max(0, (width - box.width) / 2));
+    const dockX = dockSide === "left" ? inset : width - box.width - inset;
+    position(docked ? dockX : box.x, box.y);
+  }
   nav.onpointerdown = event => {
     if (!event.isTrusted || event.button !== 0 || event.target.closest("button")) return;
     const box = host.getBoundingClientRect(); dragging = { x: event.clientX - box.x, y: event.clientY - box.y };
@@ -109,7 +117,8 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
   function stop() { selectionEpoch++; selecting = false; select.setAttribute("aria-pressed", "false"); highlight.style.display = "none"; }
   function render() {
     nav.hidden = docked; restore.hidden = !docked; status.hidden = docked;
-    panel.hidden = docked || collapsed || (!selected && !drafts.length);
+    panel.hidden = docked;
+    empty.hidden = !!selected || drafts.length > 0;
     editor.hidden = !selected; target.textContent = selected?.selector || "";
     draftHeading.hidden = !drafts.length;
     draftHeading.textContent = `待加入聊天 · ${drafts.length} 条`;
@@ -121,7 +130,7 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
       edit.setAttribute("aria-pressed", String(selected?.requestId === note.requestId));
       edit.onclick = () => {
         if (selected && comment.value.trim()) stage();
-        stop(); selected = drafts.find(item => item.requestId === note.requestId); comment.value = selected.comment; screenshot.checked = selected.screenshot; collapsed = false; render(); keepVisible(); comment.focus();
+        stop(); selected = drafts.find(item => item.requestId === note.requestId); comment.value = selected.comment; screenshot.checked = selected.screenshot; render(); keepVisible(); comment.focus();
         status.textContent = selected.sessionId && sessionId && selected.sessionId !== sessionId
           ? `此批注属于「${selected.sessionTitle}」，请切回原会话并重新开启批注后再加入。`
           : `正在编辑暂存批注 · ${selected.sessionTitle || "当前会话"}`;
@@ -131,9 +140,6 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
       remove.onclick = () => { drafts.splice(drafts.findIndex(item => item.requestId === note.requestId), 1); if (selected?.requestId === note.requestId) { selected = undefined; comment.value = ""; } render(); keepVisible(); (draftList.querySelector("button") || select).focus(); };
       row.append(edit, remove); draftList.append(row);
     }
-    collapse.textContent = collapsed ? "展开" : "收起";
-    collapse.title = collapsed ? "展开批注编辑区" : "收起编辑区，保留批注工具栏";
-    collapse.setAttribute("aria-expanded", String(!collapsed));
   }
   function restoreWindow() {
     docked = false; render();
@@ -142,7 +148,7 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
   async function begin() {
     if (save.disabled) return;
     if (selected && comment.value.trim()) { stage(); comment.value = ""; }
-    stop(); if (docked) restoreWindow(); collapsed = false; selected = undefined; render();
+    stop(); if (docked) restoreWindow(); selected = undefined; render();
     const epoch = selectionEpoch;
     try {
       const target = await window[binding]({ action: "target" });
@@ -166,20 +172,27 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
     if (!event.isTrusted) return;
     const element = event.composedPath().find(item => item instanceof Element);
     if (!element) return;
-    selected = { ...describe(element), sessionId, sessionTitle }; stop(); target.textContent = selected.selector; status.textContent = ""; collapsed = false; render(); keepVisible(); comment.focus();
+    selected = { ...describe(element), sessionId, sessionTitle }; stop(); target.textContent = selected.selector; status.textContent = ""; render(); keepVisible(); comment.focus();
   }
   function blockPointer(event) { if (selecting && !event.composedPath().includes(host)) { event.preventDefault(); event.stopImmediatePropagation(); } }
-  function keyboard(event) { if (event.key === "Escape" && !docked) { stop(); collapsed = true; render(); keepVisible(); collapse.focus(); } }
+  function keyboard(event) {
+    if (event.key !== "Escape" || docked) return;
+    const wasSelecting = selecting;
+    stop();
+    if (wasSelecting) {
+      status.textContent = "";
+      select.focus();
+    }
+  }
   function trusted(event, element) { try { return event.isTrusted && Event.prototype.composedPath.call(event).includes(element); } catch { return false; } }
   select.onclick = event => { if (trusted(event, select)) return selecting ? stop() : begin(); };
-  collapse.onclick = () => { collapsed = !collapsed; stop(); render(); keepVisible(); };
   dock.onclick = () => {
     stop(); dragging = undefined;
     const box = host.getBoundingClientRect(); expandedPosition = [box.x, box.y];
-    dockSide = box.x + box.width / 2 < innerWidth / 2 ? "left" : "right";
+    dockSide = box.x + box.width / 2 < viewportWidth() / 2 ? "left" : "right";
     docked = true; render(); keepVisible(); restore.focus();
   };
-  restore.onclick = () => { restoreWindow(); (selected && !collapsed ? comment : select).focus(); };
+  restore.onclick = () => { restoreWindow(); (selected ? comment : select).focus(); };
   function stage() {
     const note = { ...selected, comment: comment.value.trim(), screenshot: screenshot.checked };
     const index = drafts.findIndex(item => item.requestId === note.requestId);
@@ -231,12 +244,11 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
   comment.placeholder = "填写修改说明；Enter 加入草稿，Shift+Enter 换行";
   document.addEventListener("pointermove", move, true); document.addEventListener("click", pick, true); document.addEventListener("keydown", keyboard, true);
   for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) document.addEventListener(type, blockPointer, true);
-  collapsed = !!window.__dshAnnotationDraft?.collapsed;
   if (window.__dshAnnotationDraft?.docked) {
     expandedPosition = window.__dshAnnotationDraft.position; docked = true; dockSide = window.__dshAnnotationDraft.dockSide || "right";
   }
   render(); keepVisible();
-  window[key] = { host, select: begin, binding, close: close.onclick, draft: () => ({ comment: comment.value, screenshot: screenshot.checked, selected, notes: drafts, collapsed, docked, dockSide,
+  window[key] = { host, select: begin, binding, close: close.onclick, draft: () => ({ comment: comment.value, screenshot: screenshot.checked, selected, notes: drafts, docked, dockSide,
     position: docked ? expandedPosition : [host.getBoundingClientRect().x, host.getBoundingClientRect().y] }) };
   return active ? begin().then(() => ({ installed: true })) : { installed: true };
 }

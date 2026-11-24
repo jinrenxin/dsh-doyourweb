@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { mkdir, stat, access, realpath } from "node:fs/promises";
+import { mkdir, stat, access, realpath, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { canControl } from "./protocol.js";
 import { clip, serialize } from "./output.js";
 import { browserActivity } from "./activity.js";
 import { NetworkCapture } from "./network.js";
+import { WEB_FRAME_TOO_LARGE } from "../extension/remote-limits.js";
 
 export function pageChunk(snapshot, offset = 0, limit = 2400) {
   if (!Number.isInteger(offset) || offset < 0 || offset > snapshot.text.length) throw new Error("Invalid snapshot cursor");
@@ -416,10 +417,23 @@ export class BrowserEngine {
     return this.serial(ref, () => this.withPage(ref, async page => {
       checkpoint(signal);
       await mkdir(this.artifactDir, { recursive: true });
-      const output = path.join(this.artifactDir, `browser-${randomUUID()}.png`);
-      await page.screenshot({ path: output, fullPage: options.fullPage === true, animations: "disabled", signal });
+      const capture = { fullPage: options.fullPage === true, animations: "disabled", signal };
+      let bytes, format = "png";
+      try { bytes = await page.screenshot({ ...capture, type: format }); }
+      catch (error) {
+        if (!error.message.includes(WEB_FRAME_TOO_LARGE)) throw error;
+        checkpoint(signal);
+        format = "jpeg";
+        try { bytes = await page.screenshot({ ...capture, type: format, quality: 80, scale: "css" }); }
+        catch (fallbackError) {
+          if (!fallbackError.message.includes(WEB_FRAME_TOO_LARGE)) throw fallbackError;
+          throw new Error("PNG 和压缩 JPEG 均超出远程截图容量；可改截当前视口，或调高 DSH Gateway 缓冲区。", { cause: fallbackError });
+        }
+      }
       checkpoint(signal);
-      return { tab: ref, url: clip(page.url(), 512), path: output, mediaType: "image/png" };
+      const output = path.join(this.artifactDir, `browser-${randomUUID()}.${format === "jpeg" ? "jpg" : "png"}`);
+      await writeFile(output, bytes, { signal });
+      return { tab: ref, url: clip(page.url(), 512), path: output, mediaType: `image/${format}`, ...(format === "jpeg" ? { compressed: true } : {}) };
     }, signal));
   }
 }

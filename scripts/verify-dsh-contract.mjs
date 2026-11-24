@@ -287,6 +287,7 @@ async function verifyBuiltClient(gatewayBundle, inputBundle) {
       "slash candidate sources must return Promises so later sources can load");
     const slash = await waitMenu(state => state.open && ["command", "context", "skills"].every(name => stateReadyItems(state, name).length === 1));
     assert.ok(slash.groups.every(group => group.status !== "pending"), "no slash group should remain a loading skeleton");
+    assert.ok(slash.groups.every(group => !["browser-setup", "doyourweb-manage"].includes(group.source)), "DoYourWeb must not add slash groups");
     controller.dismiss();
   }
   // Hold the real DSH controller's @ query unchanged while an actual bridge

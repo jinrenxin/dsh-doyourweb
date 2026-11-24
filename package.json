@@ -1,6 +1,6 @@
 {
   "name": "dsh-doyourweb",
-  "version": "0.2.3",
+  "version": "0.2.4-web.6",
   "description": "Browser tabs, element annotations and MCP/CLI-first desktop app control for DeepSeek Harness",
   "type": "module",
   "license": "MIT",
@@ -42,6 +42,7 @@
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs",
     "test:browser": "node scripts/test-browser.mjs",
+    "test:web-link": "node scripts/test-web-link.mjs",
     "verify:dsh": "node scripts/verify-dsh-contract.mjs",
     "prepack": "npm run build",
     "icons": "node scripts/generate-icons.mjs",

@@ -36,11 +36,25 @@ export function CompactContext({ node, raw }) {
     h("span", null, node.data.label), h("small", null, `${text.length.toLocaleString()} 字符`), h(BrowserGlyph, { kind: "chevron", size: 12, className: "dyw-chevron" })), h("pre", null, text));
 }
 
+function TransferStatus({ info, local }) {
+  if (!info) return null;
+  const size = value => Number.isSafeInteger(value) ? value >= 1024 * 1024
+    ? `${(value / (1024 * 1024)).toFixed(2).replace(/\.?0+$/, "")} MiB`
+    : `${(value / 1024).toFixed(1).replace(/\.0$/, "")} KiB` : "未检测到";
+  return h("section", { className: "dyw-event", "aria-label": "远程传输" },
+    h("strong", null, "远程传输"),
+    h("p", { className: "dyw-muted" }, `Gateway 生效值：${size(info.gatewayInboxBytes)} · DoYourWeb 上限：${size(info.limitBytes)}`),
+    info.connectionLimitBytes !== undefined && h("p", { className: "dyw-muted" }, `当前连接容量：${size(info.connectionLimitBytes)} · 此连接 Gateway：${size(info.connectionInboxBytes)}`),
+    local && info.settingsUrl ? h("button", { onClick: () => window.open(info.settingsUrl, "_blank", "noopener") }, "本机 Gateway 设置")
+      : h("p", { className: "dyw-muted" }, local ? "当前 Gateway 设置暂不可编辑。" : "请在 DSH 主机本机修改 Gateway 设置。"));
+}
+
 export function BrowserPanel({ service, conversation, sessionId, watchTabs }) {
   const [view, setView] = useState("tabs"), [query, setQuery] = useState(""), [items, setItems] = useState([]);
   const [logs, setLogs] = useState(null), [busy, setBusy] = useState(true), [notice, setNotice] = useState("");
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  useEffect(() => view === "logs" ? watchTabs?.subscribeLink?.(() => setRefresh(value => value + 1)) : undefined, [view, watchTabs]);
   useEffect(() => {
     if (view !== "tabs" || !watchTabs) return;
     const controller = new AbortController();
@@ -51,7 +65,7 @@ export function BrowserPanel({ service, conversation, sessionId, watchTabs }) {
     const controller = new AbortController();
     setBusy(true); setNotice(""); setFailed(false); setItems([]); setLogs(null);
     const load = async () => {
-      const result = await service()[view === "logs" ? "diagnostics" : view === "tabs" ? "list" : "apps"](view === "logs" ? {} : { query }, controller.signal);
+      const result = await service()[view === "logs" ? "diagnostics" : view === "tabs" ? "list" : "apps"](view === "logs" ? watchTabs?.webScope?.() ?? {} : view === "tabs" ? { query, ...watchTabs?.webScope?.(sessionId) } : { query }, controller.signal);
       if (controller.signal.aborted) return;
       if (!result.ok) throw new Error("无法载入，请重试或检查浏览器连接。");
       if (view === "logs") setLogs(result.value);
@@ -64,7 +78,7 @@ export function BrowserPanel({ service, conversation, sessionId, watchTabs }) {
     load().catch(() => { if (!controller.signal.aborted) { setFailed(true); setNotice("无法载入，请重试或检查连接。"); } })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [view, query, refresh, sessionId, service]);
+  }, [view, query, refresh, sessionId, service, watchTabs]);
   const tabs = [["tabs", "网页"], ["apps", "应用"], ["logs", "诊断日志"]];
   const changeView = key => { setItems([]); setView(key); setQuery(""); };
   const pick = item => {
@@ -74,7 +88,7 @@ export function BrowserPanel({ service, conversation, sessionId, watchTabs }) {
       appearance: "file", clipboardText: ref }) ? "已加入当前会话草稿" : "当前草稿正在提交，请稍后再试。");
   };
   const updateLogs = async request => {
-    const result = await service().diagnostics(request);
+    const result = await service().diagnostics({ ...request, ...watchTabs?.webScope?.() });
     if (result.ok) setLogs(result.value); else setNotice("日志操作失败，请重试。");
   };
   const exportLogs = () => {
@@ -96,6 +110,7 @@ export function BrowserPanel({ service, conversation, sessionId, watchTabs }) {
     h("p", { role: "status", className: "dyw-muted dyw-status" }, busy ? "正在载入…" : notice || (!sessionId && view !== "logs" ? "打开一个聊天会话，即可将引用加入草稿。" : view === "logs" ? "仅保存在本机内存，不自动加入聊天。" : "点击加入当前会话草稿，发送后才可使用。")),
     h("div", { id: `${id}-content`, role: "tabpanel", "aria-labelledby": `${id}-${view}`, "aria-busy": busy },
     view === "logs" ? logs && h("div", null,
+       h(TransferStatus, { info: logs.transfer, local: watchTabs?.isLoopback?.() }),
       h("label", null, h("input", { type: "checkbox", checked: logs.enabled, onChange: event => void updateLogs({ enabled: event.target.checked }) }), "记录诊断"),
       h("div", { className: "dyw-actions" }, h("button", { onClick: exportLogs }, "导出"), h("button", { onClick: () => void updateLogs({ clear: true }), disabled: !logs.events.length }, "清空"),
         h("button", { disabled: !sessionId || !logs.events.length, onClick: () => {

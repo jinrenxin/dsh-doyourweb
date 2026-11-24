@@ -1,6 +1,7 @@
 import { formatMention, remoteContribution } from "./protocol.js";
 import { compactReferences, referenceQuery } from "./reference-folders.js";
 import { browserTabChanges } from "./browser-tab-changes.js";
+import { browserWebLink } from "./web-link-client.js";
 
 // This plugin both mounts the Host-for-Client contribution and consumes it, so it
 // cannot declare `remote.browserTabs` as an injected dependency (that would wait
@@ -27,20 +28,29 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
 
   const lifetime = new AbortController();
   ctx.effect(() => () => lifetime.abort());
-  const watchTabs = browserTabChanges(namespace, lifetime.signal);
   const invalidations = new Set();
   const refreshCandidates = () => { for (const listener of [...invalidations]) listener(); };
+  const linkChanges = new Set();
+  const link = globalThis.window && browserWebLink(window, () => ctx.get?.("remote.doyourwebLink"), () => {
+    refreshCandidates();
+    for (const listener of [...linkChanges]) listener();
+  });
+  ctx.effect(() => () => link?.dispose());
+  const webScope = (sessionId) => link?.key ? { webKey: link.key, ...(sessionId ? { sessionId } : {}) } : {};
+  const watchTabs = browserTabChanges(() => ({ list: (args, signal) => namespace().list({ ...args, ...webScope() }, signal) }), lifetime.signal);
+  watchTabs.webScope = webScope;
+  watchTabs.isLoopback = () => ctx.get?.("connection")?.isLoopback === true;
+  watchTabs.subscribeLink = listener => { linkChanges.add(listener); return () => linkChanges.delete(listener); };
   const lexicon = () => [];
   const subscribeLexicon = (_session, listener) => { invalidations.add(listener); return () => invalidations.delete(listener); };
 
-  async function candidates({ query = "", signal }, slash = false) {
+  async function candidates({ query = "", signal }, sessionId) {
     if (signal?.aborted) return [];
     if (signal) watchTabs(refreshCandidates, signal);
     const browserQuery = query && ["browser", "\u6d4f\u89c8\u5668"].includes(query.toLowerCase());
-    const matchesSetup = !query || "browser \u6d4f\u89c8\u5668".includes(query.toLowerCase());
     let result;
     try {
-      result = await namespace().list({ query: browserQuery ? "" : query }, signal);
+      result = await namespace().list({ query: browserQuery ? "" : query, ...webScope(sessionId) }, signal);
       if (!result.ok) throw new Error(result.error?.message || "Browser service is unavailable");
     } catch (error) {
       if (signal?.aborted) return [];
@@ -53,17 +63,16 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
       icon: tabIcon(tab), section: "\u6807\u7b7e\u9875",
       value: JSON.stringify({ ref: formatMention(tab), label: tab.title || tab.url }),
     }));
-    if (slash && matchesSetup) tabs.unshift(setupCandidate("\u8fde\u63a5\u8bbe\u7f6e"));
-    else if (!query && !tabs.length) tabs.push(setupCandidate("\u65e0\u53ef\u7528 HTTP/HTTPS 或本地 HTML \u6807\u7b7e\u9875"));
+    if (!query && !tabs.length) tabs.push(setupCandidate("\u65e0\u53ef\u7528 HTTP/HTTPS 或本地 HTML \u6807\u7b7e\u9875"));
     return tabs;
   }
 
   function onPick({ candidate }) {
-    if (["setup", "manage"].includes(candidate.value)) {
+    if (candidate.value === "setup") {
       let service;
       try { service = namespace(); }
       catch (error) { console.error("dsh-doyourweb", error); return { text: "" }; }
-      void service[candidate.value]({}).then(result => {
+      void service.setup({}).then(result => {
         if (!result.ok) throw new Error(result.error?.message || "Browser setup is unavailable");
         window.open(result.value.url, "_blank", "noopener");
       }).catch(error => console.error("dsh-doyourweb", error));
@@ -82,7 +91,7 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
     async candidates(_session, request) {
       const { quoted, drilled } = request;
       if (quoted || drilled || referenceQuery(request.query)) return [];
-      return candidates(request);
+      return candidates(request, _session?.sessionId);
     },
     onPick,
     openReference(_session, { ref }) {
@@ -90,22 +99,18 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
       let service;
       if (!match) return false;
       try { service = namespace(); } catch { return false; }
-      void service.focus({ ref: match[0] }).catch(error => console.error("dsh-doyourweb", error));
+      void service.focus({ ref: match[0], ...webScope() }).catch(error => console.error("dsh-doyourweb", error));
       return true;
     },
     codec: { clipboardText: ref => ref, serialize: async ref => ref },
-  }));
-  ctx.effect(() => ctx.inputTriggers.registerSource({
-    trigger: "/", name: "browser-setup", showGroupTitle: false,
-    lexicon, subscribeLexicon,
-    candidates: (_session, request) => candidates(request, true),
-    onPick,
   }));
   for (const [method, source, section] of [["apps", "desktop-apps", "应用程序"]]) {
     ctx.effect(() => ctx.inputTriggers.registerSource({
       trigger: "@", name: source, showGroupTitle: false,
       async candidates(_session, request) {
         if (request.quoted || request.drilled || referenceQuery(request.query)) return [];
+        // Desktop candidates describe the Host computer, so only list them in local DSH.
+        if (ctx.get?.("connection")?.isLoopback !== true) return [];
         const query = request.query || "";
         try {
           const result = await namespace()[method]({ query: ["应用", "程序", "apps"].includes(query.toLowerCase()) ? "" : query }, request.signal);
@@ -123,9 +128,5 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
       codec: { clipboardText: ref => ref, serialize: async ref => ref },
     }));
   }
-  ctx.effect(() => ctx.inputTriggers.registerSource({ trigger: "/", name: "doyourweb-manage", showGroupTitle: false,
-    // DSH chains .then() directly; even local candidate lists must be async.
-    candidates: async (_session, { query = "" }) => !query || "apps 应用 doyourweb".includes(query.toLowerCase())
-      ? [{ name: "apps", label: "应用管理", description: "连接器与安装确认", value: "manage", section: "DoYourWeb", icon: appIcon }] : [], onPick }));
   return watchTabs;
 }
