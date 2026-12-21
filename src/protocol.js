@@ -84,8 +84,18 @@ function result(name, fields) {
 }
 
 const invocations = [
-  { method: "list", parameters: request("browserTabs/list", { query: "string", webKey: "string", sessionId: "string" }),
-    result: result("browserTabs/list", { tabs: "array", connected: "boolean" }) },
+  { method: "list", parameters: request("browserTabs/list", { query: "string", sessionId: "string", webKey: "string" }),
+    result: result("browserTabs/list", { tabs: "array", connected: "boolean", windows: "array" }) },
+  ...["access", "setAccess"].map(method => ({
+    method, parameters: request(`browserTabs/${method}`, method === "access" ? { sessionId: "string" }
+      : { sessionId: "string", enabled: "boolean", profile: "string", windowId: "number" }),
+    result: result(`browserTabs/${method}`, { enabled: "boolean", profile: "string", windowId: "number", windows: "array" }),
+  })),
+  ...["appAccess", "setAppAccess"].map(method => ({
+    method, parameters: request(`browserTabs/${method}`, method === "appAccess" ? { sessionId: "string" }
+      : { sessionId: "string", enabled: "boolean", app: "string" }),
+    result: result(`browserTabs/${method}`, { enabled: "boolean", app: "string", apps: "array" }),
+  })),
   { method: "setup", parameters: request("browserTabs/setup", {}),
     result: result("browserTabs/setup", { url: "string", extensionPath: "string" }) },
   { method: "focus", parameters: request("browserTabs/focus", { ref: "string", webKey: "string" }),
@@ -96,8 +106,12 @@ const invocations = [
     result: result("browserTabs/annotationSession", { ok: "boolean", drafts: "array" }) },
   { method: "manage", parameters: request("browserTabs/manage", {}),
     result: result("browserTabs/manage", { url: "string" }) },
-  { method: "diagnostics", parameters: request("browserTabs/diagnostics", { clear: "boolean", enabled: "boolean", webKey: "string" }),
-    result: result("browserTabs/diagnostics", { enabled: "boolean", capacity: "number", events: "array", version: "string", transfer: "object" }) },
+  { method: "diagnostics", parameters: request("browserTabs/diagnostics", { clear: "boolean", enabled: "boolean", recordInfo: "boolean", webKey: "string", openTransferSettings: "boolean" }),
+    result: result("browserTabs/diagnostics", { enabled: "boolean", recordInfo: "boolean", capacity: "number", events: "array", summary: "object", version: "string", extensions: "array", transfer: "object" }) },
+  { method: "activity", parameters: request("browserTabs/activity", { sessionId: "string" }),
+    result: result("browserTabs/activity", { active: "array", recent: "array", revision: "number" }) },
+  { method: "stopActivity", parameters: request("browserTabs/stopActivity", { id: "string", sessionId: "string" }),
+    result: result("browserTabs/stopActivity", { stopped: "boolean" }) },
 ];
 
 export const descriptors = invocations.map(({ method, parameters, result: codec }) => ({
@@ -122,6 +136,6 @@ const webLink = {
 
 export const remoteContribution = { package: PACKAGE, descriptors: [...descriptors, webLink] };
 export const hostContribution = {
-  package: PACKAGE, face: "host", schemas: [], invocations: [...descriptors, webLink],
+  package: PACKAGE, face: "host", schemas: [], invocations: remoteContribution.descriptors,
   model: { services: [], events: [], objects: [] },
 };

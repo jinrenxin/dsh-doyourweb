@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BrowserBridge } from "../src/bridge.js";
 import { gatewaySettings, gatewaySettingsPage } from "../src/gateway-settings.js";
 import { uplinkLimits, responseFits, WEB_FRAME_LIMIT } from "../extension/remote-limits.js";
 
@@ -28,7 +32,7 @@ test("Gateway settings verify the running value and preserve other settings when
   entry.fiber.state = 0;
   assert.deepEqual(service.status(), { editable: false });
   await assert.rejects(service.save(6 * MIB), /暂不可编辑/);
-  const { html, nonce } = gatewaySettingsPage("fixture-key");
+  const { html, nonce } = gatewaySettingsPage();
   new vm.Script(html.split(`<script nonce="${nonce}">`)[1].split("</script>")[0]);
 });
 
@@ -42,4 +46,33 @@ test("advertised frame budget leaves room for escaped JSON and adapts to the Gat
   assert.equal(WEB_FRAME_LIMIT, 3 * MIB);
   assert.equal(responseFits(JSON.stringify({ id: 1, result: { data: "A".repeat(2 * MIB) } }), high.maxResponseBytes), true);
   assert.equal(responseFits('"'.repeat(2 * MIB), high.maxResponseBytes), false);
+});
+
+test("Gateway settings use a separate local approval scope", async t => {
+  const home = await mkdtemp(join(tmpdir(), "doyourweb-transfer-test-"));
+  const bridge = new BrowserBridge({ home, port: 0 });
+  t.after(async () => { await bridge.close(); await rm(home, { recursive: true, force: true }); });
+  await bridge.start();
+  const calls = [];
+  bridge.management = request => { calls.push(request); return { editable: true }; };
+  const url = new URL(bridge.approvalUrl("transfer"));
+  const secret = new URLSearchParams(url.hash.slice(1)).get("approve");
+  const page = await fetch(url);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy"), /script-src 'nonce-/);
+  assert.equal((await page.text()).includes(secret), false);
+  const post = (route, data, key) => fetch(new URL(route, url), { method: "POST",
+    headers: { Origin: url.origin, "Content-Type": "application/json", ...(key ? { "X-DSH-Key": key } : {}) }, body: JSON.stringify(data) });
+  const save = { action: "gateway-save", bytes: 5 * MIB };
+  assert.equal((await post("/transfer/api", save)).status, 403);
+  assert.equal((await post("/auth/session", { secret, scope: "manage" })).status, 403);
+  const { key } = await (await post("/auth/session", { secret, scope: "transfer" })).json();
+  assert.ok(key);
+  const manager = bridge.approval.exchange(bridge.approval.invite("manage"), "manage");
+  assert.equal((await post("/transfer/api", save, manager)).status, 403);
+  assert.equal((await post("/manage/api", save, manager)).status, 403);
+  assert.equal((await post("/transfer/api", { action: "state" }, key)).status, 403);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await (await post("/transfer/api", save, key)).json(), { editable: true });
+  assert.deepEqual(calls, [save]);
 });

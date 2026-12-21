@@ -1,26 +1,59 @@
 // Evaluated in the selected document; all communication stays on its paired host binding.
-export function installAnnotator({ binding, title = "DSH DoYourWeb", active = false }) {
+export function installAnnotator({ binding, title = "DSH DoYourWeb", active = false, resume = false }) {
   if (window !== window.top) return;
-  if (!document.documentElement) { document.addEventListener("DOMContentLoaded", () => installAnnotator({ binding, title, active }), { once: true }); return; }
+  if (!document.documentElement) { document.addEventListener("DOMContentLoaded", () => installAnnotator({ binding, title, active, resume }), { once: true }); return; }
   const key = "__dshAnnotationToolbar";
   if (window[key]?.host?.isConnected) {
-    if (window[key].binding === binding) return active ? window[key].select().then(() => ({ installed: true })) : { installed: true };
+    if (window[key].binding === binding) return active ? (resume ? window[key].reopen() : window[key].select()).then(() => ({ installed: true })) : { installed: true };
     window[key].close();
   }
   const host = document.createElement("div");
   host.dataset.dshAnnotation = "toolbar";
-  host.style.cssText = 'all:initial;font:13px/1.5 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:var(--ink,#242424);color-scheme:light dark;position:fixed;right:16px;top:12px;max-width:calc(100vw - 16px);z-index:2147483647;display:flex;flex-direction:column;max-height:calc(100dvh - 16px);background:var(--ground,#fff);border-radius:12px;box-shadow:0 6px 24px #0002;overflow:hidden';
+  host.style.cssText = 'all:initial;font:14px/1.5 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:var(--ink,#1b1d22);color-scheme:light dark;position:fixed;right:10px;top:10px;max-width:calc(100vw - 20px);z-index:2147483647;display:flex;flex-direction:column;max-height:calc(100dvh - 20px);background:var(--ground,#fff);border-radius:18px;box-shadow:0 8px 28px #0002;overflow:hidden';
   const root = host.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
-  style.textContent = `:host{--ink:#242424;--muted:#666;--ground:#fff;--surface:#f4f4f4;--line:#d8d8d8;--focus:#0066cc;font:13px/1.5 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:var(--ink);color-scheme:light;display:flex;flex-direction:column;max-height:calc(100dvh - 16px);background:var(--ground);border-radius:12px;box-shadow:0 6px 24px #0002;overflow:hidden}*{box-sizing:border-box}button,input,textarea{font:inherit}button{display:inline-flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;min-height:34px;border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:var(--ground);color:var(--ink);white-space:nowrap}button svg{flex:none}button:hover{background:var(--surface)}button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:3px}button:disabled{cursor:wait;opacity:.5}button[aria-pressed=true],.primary{background:var(--ink);color:var(--ground);border-color:var(--ink)}.primary:hover{opacity:.85;background:var(--ink)}nav{display:flex;gap:6px;align-items:center;flex-wrap:wrap;width:min(400px,calc(100vw - 16px));padding:12px;background:var(--ground);border-radius:0;flex:none}strong{font-size:12px;font-weight:600;min-width:0;flex-basis:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:3px}nav>button:last-child{margin-left:auto;border-color:transparent}section{width:min(400px,calc(100vw - 16px));min-height:0;max-height:calc(100dvh - 180px);overflow:auto;overscroll-behavior:contain;margin-top:0;padding:16px;background:var(--ground);border-radius:0;border-top:1px solid var(--line);scrollbar-color:var(--line) var(--ground);scrollbar-width:thin}h2{font-size:14px;font-weight:600;margin:0 0 12px}code{display:block;background:var(--surface);color:var(--muted);border-radius:6px;padding:8px 10px;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace;max-height:54px;overflow:auto}textarea{display:block;width:100%;min-height:112px;max-height:30vh;resize:vertical;margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--ground);color:var(--ink);line-height:1.6;caret-color:var(--ink)}textarea::placeholder{color:var(--muted)}::selection{background:var(--line);color:var(--ink)}footer{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}label{display:flex;gap:5px;align-items:center;font-size:12px;color:var(--muted);margin-right:auto}input{accent-color:var(--ink);margin:0}output{display:block;flex:none;width:min(400px,calc(100vw - 16px));max-height:18vh;overflow:auto;overflow-wrap:anywhere;font-size:12px}output:not(:empty){margin-top:0;padding:10px 12px;background:var(--ground);color:var(--muted);border-radius:0;border-top:1px solid var(--line)}small{display:block;font-size:12px;color:var(--muted);margin-top:12px}.restore{min-height:40px;padding:8px 12px;background:var(--ground);border:0;border-radius:8px}.draft-list{margin-top:4px}.draft-row{display:flex;gap:6px;padding-top:6px}.draft-row button{border:0;background:var(--surface);min-height:32px}.draft-row .draft-edit{display:block;text-align:left;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.draft-row .draft-edit[aria-pressed=true]{color:var(--ink);outline:1px solid var(--line)}[hidden]{display:none!important}@media(prefers-color-scheme:dark){:host{--ink:#eee;--muted:#aaa;--ground:#202020;--surface:#2d2d2d;--line:#474747;--focus:#82b5ff;color-scheme:dark}}@media(max-width:440px){nav button{min-height:38px}nav{gap:5px}nav button{padding:6px 8px}footer{gap:6px}footer button{padding:6px 8px}}`;
+  style.textContent = `
+    :host{--ink:#1b1d22;--muted:#59606e;--ground:#fff;--surface:#f2f5fa;--line:#e2e7f0;--switch-off:#cbd2df;--accent:#325fc2;--accent-hover:#2850aa;--accent-soft:#eaf0fc;--focus:#325fc2;--control-radius:10px;--card-radius:16px;accent-color:var(--accent)}
+    *{box-sizing:border-box}
+    button,input,textarea{font:inherit}
+    button{display:inline-flex;align-items:center;justify-content:center;gap:4px;cursor:pointer;min-height:34px;border:1px solid var(--line);border-radius:var(--control-radius);padding:4px 10px;background:var(--ground);color:var(--ink);white-space:nowrap;transition:background-color 140ms ease,border-color 140ms ease}
+    button svg{flex:none}button:hover:not(:disabled){background:var(--surface)}:is(button,textarea,input):focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+    button:disabled{cursor:wait;opacity:.5}
+    button[aria-pressed=true],.primary,nav[data-mode=pick] .select{background:var(--accent);color:#fff;border-color:var(--accent);border-radius:999px;padding-inline:13px}
+    .primary:hover:not(:disabled),nav[data-mode=pick] .select:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
+    nav{display:flex;gap:4px;align-items:center;width:min(364px,calc(100vw - 20px));padding:9px 10px;flex:none}
+    nav strong{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px;font-size:14px;font-weight:600}
+    nav .minor{min-width:32px;min-height:32px;border-radius:999px;border-color:transparent;padding:0 6px}
+    section{width:min(364px,calc(100vw - 20px));min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 14px 14px;border-top:1px solid var(--line);scrollbar-color:var(--muted) transparent}
+    h2{font-size:15px;font-weight:600;margin:0 0 6px}
+    code{display:block;background:var(--surface);color:var(--muted);border-radius:var(--control-radius);padding:6px 10px;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace;max-height:48px;overflow:auto}
+    textarea{display:block;width:100%;min-height:74px;max-height:30vh;resize:vertical;margin:8px 0;padding:9px 10px;border:1px solid var(--line);border-radius:12px;background:var(--ground);color:var(--ink);line-height:1.5;caret-color:var(--ink)}
+    textarea::placeholder{color:var(--muted)}::selection{background:var(--accent-soft);color:var(--ink)}
+    footer{display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+    label{display:flex;gap:7px;align-items:center;font-size:12.5px;color:var(--muted);margin-right:auto;cursor:pointer}
+    input[type=checkbox]{appearance:none;-webkit-appearance:none;position:relative;flex:none;width:34px;height:20px;margin:0;padding:0;border:0;border-radius:999px;background:var(--switch-off);cursor:pointer;transition:background-color 180ms ease}
+    input[type=checkbox]::before{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.22);transition:transform 180ms cubic-bezier(.2,.8,.2,1)}
+    input[type=checkbox]:checked{background:var(--accent)}input[type=checkbox]:checked::before{transform:translateX(14px)}
+    output{display:block;flex:none;width:min(364px,calc(100vw - 20px));max-height:18vh;overflow:auto;overflow-wrap:anywhere;font-size:12px}
+    output:not(:empty){padding:7px 14px;border-top:1px solid var(--line);color:var(--muted)}
+    small{display:block;font-size:12px;color:var(--muted);margin-top:6px}
+    .restore{min-height:36px;padding:4px 14px;border:0;border-radius:999px}
+    .draft-list:not(:empty){margin-top:4px}.draft-row{display:flex;align-items:center;gap:4px;border-top:1px solid var(--line)}
+    .draft-row button{border-color:transparent}.draft-row .draft-edit{display:block;text-align:left;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .draft-row .draft-edit[aria-pressed=true]{color:var(--ink);background:var(--surface);border-color:var(--line)}
+    .draft-entry{min-width:0;flex:1;padding:2px 0 6px}.draft-entry small{margin:0;padding:0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    [hidden]{display:none!important}
+    @media(prefers-reduced-motion:reduce){button,input[type=checkbox],input[type=checkbox]::before{transition:none}}
+    @media(prefers-color-scheme:dark){:host{--ink:#eef0f5;--muted:#a4acb9;--ground:#1c1f26;--surface:#252933;--line:#323745;--switch-off:#3f4757;--accent:#6f98ee;--accent-hover:#84a8f2;--accent-soft:#1e2a42;--focus:#7ca4f8}button[aria-pressed=true],.primary,nav[data-mode=pick] .select{color:#0d1321}}
+  `;
   try {
     const sheet = new CSSStyleSheet(); sheet.replaceSync(style.textContent); root.adoptedStyleSheets = [sheet];
   } catch { root.append(style); }
   const nav = document.createElement("nav");
   const brand = document.createElement("strong"); brand.textContent = title;
-  const select = document.createElement("button"); select.textContent = "批注"; select.title = "选择页面元素并批注";
-  const dock = document.createElement("button"); dock.textContent = "收纳"; dock.title = "收纳到页面边缘，保留未完成批注";
-  const close = document.createElement("button"); close.textContent = "关闭"; close.title = "关闭批注工具并清除未完成批注";
+  const select = document.createElement("button"); select.textContent = "批注"; select.title = "选择页面元素并批注"; select.className = "select";
+  const dock = document.createElement("button"); dock.className = "minor"; dock.textContent = "收纳"; dock.title = "收纳到页面边缘，保留未完成批注"; dock.setAttribute("aria-label", "收纳批注窗口");
+  const close = document.createElement("button"); close.className = "minor"; close.title = "关闭批注工具并清除未完成批注";
   const icon = (button, path) => {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     for (const [name, value] of Object.entries({ width: "15", height: "15", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(name, value);
@@ -28,15 +61,15 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
   };
   icon(select, "m4 16-1 5 5-1L20 8l-4-4zM13 7l4 4");
   icon(dock, "M3 4v16M8 12h13m-5-5 5 5-5 5");
-  close.setAttribute("aria-label", "关闭批注工具并清除未完成批注"); close.textContent = ""; icon(close, "m6 6 12 12M6 18 18 6");
+  close.setAttribute("aria-label", close.title); icon(close, "m6 6 12 12M6 18 18 6");
   nav.append(brand, select, dock, close);
-  const panel = document.createElement("section");
+  const panel = document.createElement("section"); panel.id = "dsh-annotation-editor";
   const heading = document.createElement("h2"); heading.textContent = "页面批注";
   const target = document.createElement("code");
   const comment = document.createElement("textarea"); comment.placeholder = "填写这个元素需要修改的地方"; comment.maxLength = 4000; comment.setAttribute("aria-label", "批注内容");
   comment.value = window.__dshAnnotationDraft?.comment || "";
   const footer = document.createElement("footer");
-  const label = document.createElement("label"); const screenshot = document.createElement("input"); screenshot.type = "checkbox";
+  const label = document.createElement("label"); const screenshot = document.createElement("input"); screenshot.type = "checkbox"; screenshot.setAttribute("role", "switch");
   screenshot.checked = !!window.__dshAnnotationDraft?.screenshot;
   label.append(screenshot, "附局部截图");
   const save = document.createElement("button"); save.textContent = "加入聊天草稿"; save.className = "primary"; save.title = "将当前批注加入聊天草稿";
@@ -79,17 +112,20 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
   window.addEventListener("resize", keepVisible);
   if (window.__dshAnnotationDraft?.position) position(...window.__dshAnnotationDraft.position);
   const highlight = document.createElement("div");
+  highlight.dataset.dshAnnotationHighlight = "";
   highlight.style.cssText = "position:fixed;pointer-events:none;border:2px solid #666;background:#7771;z-index:2147483646;display:none";
   document.documentElement.append(highlight);
   let selecting = false, selected = window.__dshAnnotationDraft?.selected, selectionEpoch = 0, dockSide = "right", sessionId, sessionTitle = title;
   const escape = value => CSS.escape(value);
-  function selectorFor(element) {
-    if (element.id && document.querySelectorAll(`#${escape(element.id)}`).length === 1) return `#${escape(element.id)}`;
+  const selectedTargets = window.__dshAnnotationDraft?.targets || new Map();
+  function localSelectorFor(element) {
+    const scope = element.getRootNode();
+    if (element.id && scope.querySelectorAll(`#${escape(element.id)}`).length === 1) return `#${escape(element.id)}`;
     const parts = [];
-    for (let current = element; current?.nodeType === 1 && parts.length < 7; current = current.parentElement) {
+    for (let current = element; current?.nodeType === 1; current = current.parentElement) {
       let part = current.localName;
-      if (current.id) { parts.unshift(`#${escape(current.id)}`); break; }
-      const siblings = current.parentElement ? [...current.parentElement.children].filter(item => item.localName === current.localName) : [];
+      if (current.id && scope.querySelectorAll(`#${escape(current.id)}`).length === 1) { parts.unshift(`#${escape(current.id)}`); break; }
+      const siblings = [...(current.parentElement || scope).children].filter(item => item.localName === current.localName);
       if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(current) + 1})`;
       parts.unshift(part);
     }
@@ -108,7 +144,16 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
     requestBytes[6] = (requestBytes[6] & 15) | 64; requestBytes[8] = (requestBytes[8] & 63) | 128;
     const requestHex = [...requestBytes].map(value => value.toString(16).padStart(2, "0")).join("");
     const requestId = `${requestHex.slice(0, 8)}-${requestHex.slice(8, 12)}-${requestHex.slice(12, 16)}-${requestHex.slice(16, 20)}-${requestHex.slice(20)}`;
-    return { requestId, url: location.href, title: document.title, selector: selectorFor(element),
+    selectedTargets.set(requestId, element);
+    const localSelector = localSelectorFor(element);
+    const roots = [localSelector];
+    // Scope each shadow selector to its host. Keep the root-local selector for
+    // validating the screenshot target in the browser.
+    for (let root = element.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+      roots.unshift(localSelectorFor(root.host));
+    }
+    return { requestId, url: location.href, title: document.title,
+      selector: roots.join(" >> "), localSelector,
       tag: element.localName, role: element.getAttribute("role"), ariaLabel: element.getAttribute("aria-label"),
       text: (element.matches("input,textarea,[contenteditable]") ? "" : element.innerText || element.textContent || "").slice(0, 600),
       rect: { x: Math.max(0, box.left), y: Math.max(0, box.top), width: Math.max(0, Math.min(box.right, innerWidth) - Math.max(0, box.left)), height: Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(0, box.top)), scrollX, scrollY },
@@ -119,14 +164,18 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
     nav.hidden = docked; restore.hidden = !docked; status.hidden = docked;
     panel.hidden = docked;
     empty.hidden = !!selected || drafts.length > 0;
-    editor.hidden = !selected; target.textContent = selected?.selector || "";
+    nav.dataset.mode = panel.hidden || !selected ? "pick" : "edit";
+    editor.hidden = !selected; target.textContent = target.title = selected?.selector || "";
     draftHeading.hidden = !drafts.length;
     draftHeading.textContent = `待加入聊天 · ${drafts.length} 条`;
     draftList.replaceChildren();
     for (const note of drafts) {
       const row = document.createElement("div"); row.className = "draft-row";
+      const entry = document.createElement("div"); entry.className = "draft-entry";
       const edit = document.createElement("button"); edit.className = "draft-edit"; edit.textContent = note.comment;
       edit.title = `${note.sessionTitle || "当前会话"} · ${note.selector} · 点击编辑`; edit.disabled = save.disabled;
+      const detail = document.createElement("small");
+      detail.textContent = note.sessionId && sessionId && note.sessionId !== sessionId ? `${note.sessionTitle} · ${note.selector}` : note.selector;
       edit.setAttribute("aria-pressed", String(selected?.requestId === note.requestId));
       edit.onclick = () => {
         if (selected && comment.value.trim()) stage();
@@ -138,14 +187,27 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
       const remove = document.createElement("button"); remove.title = "删除这条暂存批注"; remove.setAttribute("aria-label", "删除这条暂存批注"); remove.disabled = save.disabled;
       icon(remove, "M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7");
       remove.onclick = () => { drafts.splice(drafts.findIndex(item => item.requestId === note.requestId), 1); if (selected?.requestId === note.requestId) { selected = undefined; comment.value = ""; } render(); keepVisible(); (draftList.querySelector("button") || select).focus(); };
-      row.append(edit, remove); draftList.append(row);
+      entry.append(edit, detail); row.append(entry, remove); draftList.append(row);
     }
   }
   function restoreWindow() {
     docked = false; render();
     if (expandedPosition) position(...expandedPosition); else keepVisible();
   }
-  async function begin() {
+  const samePage = note => note?.url.split("#", 1)[0] === location.href.split("#", 1)[0];
+  async function reopen() {
+    if (!samePage(selected)) return begin(true);
+    const target = await window[binding]({ action: "target" });
+    if (!host.isConnected || !samePage(selected)) return;
+    sessionId = target.sessionId; sessionTitle = target.title;
+    brand.textContent = selected.sessionTitle || target.title;
+    brand.title = `发送到会话：${brand.textContent}`;
+    status.textContent = selected.sessionId && selected.sessionId !== sessionId
+      ? `此批注属于「${selected.sessionTitle}」，请切回原会话再加入。` : "";
+    restoreWindow();
+    comment.focus();
+  }
+  async function begin(reportError = false) {
     if (save.disabled) return;
     if (selected && comment.value.trim()) { stage(); comment.value = ""; }
     stop(); if (docked) restoreWindow(); selected = undefined; render();
@@ -157,35 +219,41 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
       sessionId = target.sessionId; sessionTitle = target.title;
       selecting = true; select.setAttribute("aria-pressed", "true"); status.textContent = "";
       status.textContent = "点击页面元素开始批注，Esc 退出选择。";
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) {
+      status.textContent = error.message;
+      if (reportError) throw error;
+    }
+  }
+  function insideControls(event) {
+    return event.composedPath().includes(host);
   }
   function move(event) {
-    if (!selecting || event.composedPath().includes(host)) return;
+    if (!selecting || insideControls(event)) return;
     const element = event.composedPath().find(item => item instanceof Element);
     if (!element || element === highlight) return;
     const box = element.getBoundingClientRect();
     Object.assign(highlight.style, { display: "block", left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
   }
   function pick(event) {
-    if (!selecting || event.composedPath().includes(host)) return;
+    if (!selecting || insideControls(event)) return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (!event.isTrusted) return;
     const element = event.composedPath().find(item => item instanceof Element);
     if (!element) return;
-    selected = { ...describe(element), sessionId, sessionTitle }; stop(); target.textContent = selected.selector; status.textContent = ""; render(); keepVisible(); comment.focus();
+    selected = { ...describe(element), sessionId, sessionTitle };
+    stop(); target.textContent = selected.selector; status.textContent = ""; render(); keepVisible(); comment.focus();
   }
-  function blockPointer(event) { if (selecting && !event.composedPath().includes(host)) { event.preventDefault(); event.stopImmediatePropagation(); } }
+  function blockPointer(event) { if (selecting && !insideControls(event)) { event.preventDefault(); event.stopImmediatePropagation(); } }
   function keyboard(event) {
-    if (event.key !== "Escape" || docked) return;
-    const wasSelecting = selecting;
-    stop();
-    if (wasSelecting) {
-      status.textContent = "";
-      select.focus();
-    }
+    if (event.key !== "Escape" || docked || !selecting) return;
+    stop(); status.textContent = ""; keepVisible(); select.focus();
   }
   function trusted(event, element) { try { return event.isTrusted && Event.prototype.composedPath.call(event).includes(element); } catch { return false; } }
-  select.onclick = event => { if (trusted(event, select)) return selecting ? stop() : begin(); };
+  select.onclick = event => {
+    if (!trusted(event, select)) return;
+    if (!selecting) return begin();
+    stop(); status.textContent = ""; keepVisible();
+  };
   dock.onclick = () => {
     stop(); dragging = undefined;
     const box = host.getBoundingClientRect(); expandedPosition = [box.x, box.y];
@@ -217,20 +285,19 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
     render();
     try {
       const value = { ...selected, comment: comment.value.trim(), screenshot: screenshot.checked };
-      if (value.url !== location.href) throw new Error("页面已变化，请重新选择元素");
+      if (value.url !== location.href) throw new Error("页面地址已变化，请返回原地址或重新选择元素后再加入批注。");
       if (value.screenshot) {
-        if (value.shadow && (value.rect.scrollX !== scrollX || value.rect.scrollY !== scrollY)) throw new Error("页面已滚动，请重新选择元素后附截图。");
-        if (!value.shadow) {
-          const element = document.querySelector(value.selector);
-          if (!element) throw new Error("元素已变化，请重新选择后附截图。");
-          value.rect = describe(element).rect;
-        }
+        const element = selectedTargets.get(value.requestId);
+        if (!element?.isConnected || element.getRootNode().querySelector(value.localSelector || value.selector) !== element) throw new Error("元素已变化，请重新选择后附截图。");
+        const box = element.getBoundingClientRect();
+        value.rect = { x: Math.max(0, box.left), y: Math.max(0, box.top), width: Math.max(0, Math.min(box.right, innerWidth) - Math.max(0, box.left)), height: Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(0, box.top)), scrollX, scrollY };
       }
       host.style.visibility = "hidden";
       const result = await window[binding](value);
       status.textContent = `已加入 ${result.title} 草稿，回到聊天按 Enter 发送；可继续批注。`;
       const index = drafts.findIndex(item => item.requestId === selected.requestId);
       if (index >= 0) drafts.splice(index, 1);
+      selectedTargets.delete(selected.requestId);
       comment.value = ""; selected = undefined; render(); keepVisible();
     } catch (error) { status.textContent = error.message; }
     finally { host.style.visibility = ""; save.disabled = select.disabled = stash.disabled = false; render(); }
@@ -241,14 +308,13 @@ export function installAnnotator({ binding, title = "DSH DoYourWeb", active = fa
       event.preventDefault(); event.stopPropagation(); void saveAnnotation(event, comment);
     }
   });
-  comment.placeholder = "填写修改说明；Enter 加入草稿，Shift+Enter 换行";
   document.addEventListener("pointermove", move, true); document.addEventListener("click", pick, true); document.addEventListener("keydown", keyboard, true);
   for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) document.addEventListener(type, blockPointer, true);
   if (window.__dshAnnotationDraft?.docked) {
     expandedPosition = window.__dshAnnotationDraft.position; docked = true; dockSide = window.__dshAnnotationDraft.dockSide || "right";
   }
   render(); keepVisible();
-  window[key] = { host, select: begin, binding, close: close.onclick, draft: () => ({ comment: comment.value, screenshot: screenshot.checked, selected, notes: drafts, docked, dockSide,
+  window[key] = { host, select: begin, reopen, binding, close: close.onclick, draft: () => ({ comment: comment.value, screenshot: screenshot.checked, selected, notes: drafts, targets: selectedTargets, docked, dockSide,
     position: docked ? expandedPosition : [host.getBoundingClientRect().x, host.getBoundingClientRect().y] }) };
-  return active ? begin().then(() => ({ installed: true })) : { installed: true };
+  return active ? (resume ? reopen() : begin()).then(() => ({ installed: true })) : { installed: true };
 }

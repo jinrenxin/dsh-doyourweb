@@ -11,6 +11,7 @@ import { WebMCP } from "../src/webmcp.js";
 import { serialize } from "../src/output.js";
 import { parseRef } from "../src/protocol.js";
 import { Annotations } from "../src/annotations.js";
+import { SessionBrowserAccess } from "../src/session-browser-access.js";
 
 const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "dsh-browser-test-")));
 const favicon = await readFile(new URL("../extension/icons/icon-16.png", import.meta.url));
@@ -35,6 +36,20 @@ const server = createServer((req, response) => {
   if (req.url === "/webmcp-frame") {
     response.setHeader("Content-Type", "text/html");
     response.end('<script>document.modelContext.registerTool({name:"child_only",description:"Excluded child tool",execute:()=>"child"});</script>');
+    return;
+  }
+  if (req.url === "/activity" || req.url === "/activity-next") {
+    response.setHeader("Content-Type", "text/html");
+    response.end(`<!doctype html><title>Browser activity fixture</title>
+      <button id="save-later" style="position:fixed;top:16px;right:16px;width:180px;height:40px">Save later</button>
+      <output id="status"></output><input id="value"><input id="password" type="password" value="hidden">
+      <script>let clicks = 0; document.querySelector('#save-later').onclick = () => {
+        clicks++; setTimeout(() => {
+          document.querySelector('#status').textContent = 'Saved';
+          document.querySelector('#value').value = 'saved';
+          history.pushState({}, '', '/activity?done=1');
+        }, 350);
+      };</script>`);
     return;
   }
   response.setHeader("Content-Type", "text/html");
@@ -72,7 +87,18 @@ async function waitForPairing() {
   while (Date.now() < deadline) {
     const [request] = bridge.pairings.list();
     if (request) {
-      assert.equal(bridge.approvePairing(request.id), true);
+      const popup = await browser.newPage();
+      try {
+        await popup.goto(`chrome-extension://${bridge.id}/popup.html`);
+        await popup.locator("#pairing #code").filter({ hasText: request.code }).waitFor();
+      } finally { await popup.close(); }
+      const setup = await browser.newPage();
+      try {
+        await setup.goto(bridge.approvalUrl("setup"));
+        const form = setup.locator("form").filter({ has: setup.locator(`input[name=id][value="${request.id}"]`) });
+        await Promise.all([setup.waitForNavigation(), form.locator("button[value=allow]").click()]);
+        assert.equal(bridge.pairings.list().some(entry => entry.id === request.id), false);
+      } finally { await setup.close(); }
       return request;
     }
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -105,6 +131,11 @@ async function waitForTab(url = `${fixtureUrl}/`) {
   assert.fail("Extension should connect and publish existing tabs with local cached icons");
 }
 
+function findAnnotationToolbar(node) {
+  return node.attributes?.includes("data-dsh-annotation") ? node
+    : [...(node.children || []), ...(node.shadowRoots || [])].map(findAnnotationToolbar).find(Boolean);
+}
+
 try {
   await bridge.start();
   await bridge.close();
@@ -116,7 +147,7 @@ try {
   await configurePort(43188);
   await bridge.start();
   const pairing = await waitForPairing();
-  assert.match(pairing.code, /^[0-9]{4}$/);
+  assert.match(pairing.code, /^[0-9]{6}$/, "the pairing code must be wide enough that guessing it is not viable");
   const tab = await waitForTab();
   assert.match(tab.favicon, /^data:image\/png;base64,/);
   const image = Buffer.from(tab.favicon.split(",")[1], "base64");
@@ -124,6 +155,30 @@ try {
   assert.equal(image.readUInt32BE(16), 16);
   assert.equal(image.readUInt32BE(20), 16);
   const engine = new BrowserEngine(bridge, { artifactDir: path.join(home, "captures") });
+  const field = await engine.inspectLocator(page.locator("#name"));
+  assert.equal(field.targetName, "Name");
+  assert.deepEqual(field.rect, await page.locator("#name").boundingBox());
+  const framed = page.frameLocator("#upload-frame").locator("#frame-file");
+  assert.deepEqual((await engine.inspectLocator(framed)).rect, await framed.boundingBox());
+  const access = new SessionBrowserAccess(bridge);
+  const agent = { session: { id: "open-tab-fixture" } };
+  const openedUrl = fixtureUrl + "/?session-open=1";
+  await assert.rejects(access.authorize("open", openedUrl, { agent }), /enable browser access/);
+  const [{ profile, windowId }] = access.state(agent.session.id).windows;
+  access.set({ sessionId: agent.session.id, enabled: true, profile, windowId });
+  const createdPage = browser.waitForEvent("page");
+  const opened = await access.authorize("open", openedUrl, { agent });
+  const created = await createdPage;
+  try {
+    assert.equal(opened.status, "authorized");
+    assert.equal(opened.url, openedUrl);
+    const pageAccess = access.get(agent.session.id).get(opened.tab);
+    const result = await engine.read(opened.tab, { pageAccess }, pageAccess.signal);
+    assert.match(result.content, /Browser test/);
+    access.set({ sessionId: agent.session.id, enabled: false });
+    assert.equal(pageAccess.signal.aborted, true);
+    console.log("PASS: a session opens a real tab in the selected Chromium window, reads it over CDP, and revokes access on disable.");
+  } finally { access.close(); await created.close(); }
   const local = await browser.newPage();
   const localUrl = pathToFileURL(path.resolve("test/fixtures/webmcp.html")).href;
   await local.goto(localUrl);
@@ -133,8 +188,11 @@ try {
     if (!localTab) await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.ok(localTab, "file HTML must appear in extension inventory when file access is enabled");
+  bridge.decoratePage = async () => { throw new Error("Annotation attachment fixture failure"); };
   const localRead = await engine.read(localTab.ref);
-  assert.ok(localRead.snapshot, "local HTML can be read through CDP");
+  delete bridge.decoratePage;
+  assert.ok(localRead.snapshot, "local HTML can be read through CDP after an annotation attachment error");
+  assert.ok(bridge.diagnostics.state().events.some(event => event.phase === "decorate_failed"));
   await local.close();
   const initial = await engine.read(tab.ref);
   // Synthetic extension overlays can add a body inside an open shadow root.
@@ -183,7 +241,33 @@ try {
     document.querySelector("#issue-overlay").remove(); document.querySelector("#issue-widget").remove();
     document.querySelector("iframe:not(#upload-frame)").contentDocument.querySelector("button").textContent = "Frame button";
   });
-  console.log("PASS: duplicate shadow body fails the former CSS root; document root preserves normal shadow actions, frame refs, cross-origin frame selectors, main fallback and strict explicit selectors through the real extension/CDP bridge.");
+  // Duplicate direct <body> element under <html> must not fail default reads.
+  await page.evaluate(() => {
+    const extraBody = document.createElement("body");
+    extraBody.id = "extra-body";
+    extraBody.textContent = "Duplicate document body";
+    document.documentElement.append(extraBody);
+  });
+  const dupBodyRead = await engine.read(tab.ref, { limit: 8000 });
+  assert.match(dupBodyRead.content, /Browser test/);
+  await page.evaluate(() => document.querySelector("#extra-body")?.remove());
+  // query pre-checks count: 0 returns not_found, >1 returns ambiguous matches, 1 returns a snapshot.
+  const queryMissing = await engine.read(tab.ref, { query: "NoSuchLabelAnywhere" });
+  assert.equal(queryMissing.status, "not_found");
+  assert.equal(queryMissing.matchCount, 0);
+  const queryMulti = await engine.read(tab.ref, { query: "e" });
+  assert.equal(queryMulti.status, "ambiguous");
+  assert.ok(queryMulti.matchCount > 1 && queryMulti.matches.length > 0);
+  // Multi-version snapshots: reading a narrow scope does not break acting with an earlier same-document snapshot ref.
+  const fullSnap = await engine.read(tab.ref, { limit: 8000 });
+  const scopedNavSnap = await engine.read(tab.ref, { selector: "nav" });
+  assert.notEqual(scopedNavSnap.snapshot, fullSnap.snapshot);
+  const fullSaveRef = fullSnap.content.match(/button "Save" \[ref=(e\d+)\]/)?.[1];
+  assert.ok(fullSaveRef, fullSnap.content);
+  const retainedAct = await engine.act(tab.ref, { snapshot: fullSnap.snapshot, observe: "summary", steps: [{ op: "click", ref: fullSaveRef }] });
+  assert.equal(retainedAct.completed.length, 1);
+  await page.evaluate(() => { document.activeElement?.blur?.(); document.querySelector("#out").textContent = ""; });
+  console.log("PASS: duplicate document/shadow body reads safely; query returns not_found/ambiguous candidates; retained same-document snapshots refresh refs; explicit selectors remain strict through the real extension/CDP bridge.");
   const currentInitial = await engine.read(tab.ref);
   const nameRef = currentInitial.content.match(/textbox "Name" \[ref=(e\d+)\]/)?.[1];
   const saveRef = currentInitial.content.match(/button "Save" \[ref=(e\d+)\]/)?.[1];
@@ -357,6 +441,10 @@ try {
   await page.waitForFunction(() => document.querySelector("#drop-zone").dataset.file === "local fixture only");
   assert.equal(await page.locator("#drop-zone").getAttribute("data-drops"), "2", "neither action replays a drop");
   assert.equal((await engine.network(tab.ref)).capturing, false);
+  assert.equal(bridge.diagnostics.state().recordInfo, false, "normal info logs default to off");
+  assert.equal(bridge.diagnostics.state().events.some(event => event.level === "info"), false, "info events are omitted while recordInfo is off");
+  bridge.diagnostics.state({ recordInfo: true });
+  await engine.read(tab.ref);
   const networkStart = await engine.network(tab.ref, { action: "start" }); assert.ok(networkStart.capturingSince);
   const capturedPage = await bridge.page(tab.ref);
   const capturedResponse = capturedPage.waitForResponse(response => response.url().includes("/api/test?"));
@@ -372,21 +460,22 @@ try {
   const phases = diagnostic.events.filter(event => event.correlationId === responseEvent.correlationId).map(event => event.phase);
   for (const phase of ["host_send", "extension_receive", "api_settle", "extension_response", "host_response"]) assert.ok(phases.includes(phase), `diagnostic stage ${phase}`);
   assert.equal(JSON.stringify(diagnostic).includes("private"), false, "diagnostics never store request/query/body content");
+  bridge.diagnostics.state({ recordInfo: false });
   console.log("PASS: same-page element drag, authorized local file and MIME drop, opt-in redacted network capture through the existing extension relay.");
   const softRead = await engine.read(tab.ref);
   const soft = await engine.act(tab.ref, { snapshot: softRead.snapshot, observe: "summary", steps: [
     { op: "click", selector: "#soft" }, { op: "extract", selector: "#out" },
   ] });
   assert.equal(soft.completed.length, 2, JSON.stringify(soft));
-  await page.goto(fixtureUrl);
-  let stopRead;
-  // The fixture's CDP relay may observe the execution-context change after goto resolves.
-  try { stopRead = await engine.read(tab.ref); }
-  catch (error) {
-    if (!error.message.includes("Execution context was destroyed")) throw error;
-    await page.locator("#save").waitFor();
-    stopRead = await engine.read(tab.ref);
-  }
+  // Wait for the relay to observe the same new document before taking a snapshot.
+  const readAfterGoto = async url => {
+    await page.goto(url);
+    const epoch = await page.evaluate(() => performance.timeOrigin);
+    await engine.withPage(tab.ref, relayedPage => relayedPage.waitForFunction(
+      value => performance.timeOrigin === value, epoch, { timeout: 4000 }));
+    return engine.read(tab.ref);
+  };
+  const stopRead = await readAfterGoto(fixtureUrl);
   const stopping = engine.act(tab.ref, { snapshot: stopRead.snapshot, observe: "summary", steps: [
     { op: "click", selector: "#save" }, { op: "wait", selector: "#never", timeout: 8000 }, { op: "fill", selector: "#name", value: "must not run" },
   ] });
@@ -396,31 +485,70 @@ try {
     await mkdir(process.env.DSH_TEST_ARTIFACTS, { recursive: true });
     await page.screenshot({ path: path.join(process.env.DSH_TEST_ARTIFACTS, "browser-activity.png") });
   }
-  const activityCDP = bridge.cdp(tab.ref);
-  const { root: activityDocument } = await activityCDP.send("DOM.getDocument", { depth: -1, pierce: true });
-  const findActivity = node => node.attributes?.includes("data-dsh-activity") ? node
-    : [...(node.children || []), ...(node.shadowRoots || [])].map(findActivity).find(Boolean);
-  const activityHost = findActivity(activityDocument);
-  const { nodeId: stopId } = await activityCDP.send("DOM.querySelector", { nodeId: activityHost.shadowRoots[0].nodeId, selector: "button" });
-  const { model: stopBox } = await activityCDP.send("DOM.getBoxModel", { nodeId: stopId });
-  await page.mouse.click((stopBox.content[0] + stopBox.content[4]) / 2, (stopBox.content[1] + stopBox.content[5]) / 2);
-  const stopped = await stopping; await activityCDP.detach();
+  const stopPopup = await browser.newPage();
+  await stopPopup.goto(`chrome-extension://${bridge.id}/popup.html`);
+  await page.bringToFront();
+  const stopCurrent = () => stopPopup.evaluate(() => chrome.runtime.sendMessage({ type: "stop-operation" }));
+  assert.equal((await stopCurrent()).stopped, true);
+  const stopped = await stopping;
   assert.equal(stopped.cancelled, true, JSON.stringify(stopped));
   assert.ok(stopped.completed.length <= 1); assert.equal(await page.locator("#name").inputValue(), "");
-  assert.equal(await page.locator("[data-dsh-activity]").count(), 0, "stopping removes the private controls");
-  console.log("PASS: local-path uploads into hidden inputs, custom file chooser and cross-origin iframe, batch upload/fill/submit, handle refs, optional main, SPA selectors and live HUD stop cancellation.");
+  assert.equal(await page.locator("[data-dsh-activity]").count(), 0, "stopping removes the activity indicator");
+  for (const [expect, status] of [
+    [{ kind: "text", selector: "#status", value: "Saved", timeout: 1500 }, "matched"],
+    [{ kind: "value", selector: "#value", value: "saved", timeout: 1500 }, "matched"],
+    [{ kind: "url", value: `${fixtureUrl}/activity?done=1`, timeout: 1500 }, "matched"],
+    [{ kind: "text", selector: "#status", value: "Never shown", timeout: 450 }, "unmet"],
+    [{ kind: "value", selector: "#password", value: "hidden", timeout: 450 }, "unmet"],
+    [{ kind: "url", value: `${fixtureUrl}/activity?done=*`, timeout: 450 }, "unmet"],
+  ]) {
+    const activityRead = await readAfterGoto(`${fixtureUrl}/activity`);
+    const start = performance.now();
+    const result = await engine.act(tab.ref, { snapshot: activityRead.snapshot, observe: "summary", expect,
+      steps: [{ op: "click", selector: "#save-later" }] });
+    const ms = Math.round(performance.now() - start);
+    assert.equal(result.expectation.status, status, JSON.stringify(result));
+    assert.equal(result.completed.length, 1);
+    assert.equal(await page.evaluate(() => clicks), 1, "the activity indicator does not intercept or repeat the top-right click");
+    assert.ok(ms >= (status === "unmet" ? expect.timeout - 10 : 340));
+    assert.equal((await engine.read(tab.ref)).lastAction.expectation.status, status);
+    console.log(`PASS: ${expect.kind} expectation ${status} in ${ms} ms with one click.`);
+  }
+  const beforeNavigate = await engine.read(tab.ref);
+  const navigation = engine.act(tab.ref, { snapshot: beforeNavigate.snapshot, observe: "summary",
+    steps: [{ op: "navigate", value: `${fixtureUrl}/activity-next` }], expect: { kind: "visible", selector: "#never", timeout: 8000 } });
+  await page.waitForURL(`${fixtureUrl}/activity-next`);
+  const receiptDeadline = Date.now() + 2000;
+  while (engine.receipts.get(tab.ref)?.snapshot !== beforeNavigate.snapshot && Date.now() < receiptDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(engine.receipts.get(tab.ref)?.snapshot, beforeNavigate.snapshot);
+  assert.equal((await stopCurrent()).stopped, true);
+  const cancelledNavigation = await navigation;
+  assert.equal(cancelledNavigation.completed.length, 1);
+  assert.equal(cancelledNavigation.expectation.status, "cancelled");
+  assert.equal((await engine.read(tab.ref)).lastAction.expectation.status, "cancelled");
+  assert.equal((await stopCurrent()).stopped, false);
+  await stopPopup.close();
+  console.log("PASS: local-path uploads, handle refs, SPA selectors and extension stop during navigation verification.");
+  await page.goto(fixtureUrl);
   const beforeReload = await engine.read(tab.ref);
   await page.reload();
   await assert.rejects(engine.act(tab.ref, { snapshot: beforeReload.snapshot, steps: [{ op: "click", selector: "#save" }] }), /stale/);
   const beforeCancel = await engine.read(tab.ref);
   const controller = new AbortController();
-  const cancelTimer = setTimeout(() => controller.abort(), 250);
+  const notify = bridge.notifyActivity;
+  bridge.notifyActivity = (ref, state) => {
+    notify.call(bridge, ref, state);
+    if (state.stepIndex === 1) controller.abort();
+  };
   const interrupted = await engine.act(tab.ref, { snapshot: beforeCancel.snapshot, steps: [
     { op: "click", selector: "#missing" }, { op: "click", selector: "#save" },
-  ] }, controller.signal).finally(() => clearTimeout(cancelTimer));
+  ] }, controller.signal).finally(() => { bridge.notifyActivity = notify; });
   assert.equal(interrupted.cancelled, true, JSON.stringify(interrupted));
   assert.equal(interrupted.completed.length, 0);
-  assert.equal(interrupted.uncertainStep, 0);
+  assert.equal(interrupted.failure.dispatch, "none");
+  assert.equal(interrupted.uncertainStep, undefined);
   const recovered = await engine.read(tab.ref);
   assert.equal(recovered.lastAction.cancelled, true);
   const capture = await engine.capture(tab.ref);
@@ -515,15 +643,14 @@ try {
   await engine.read(afterRestart.ref);
   const annotationMessages = [];
   const annotations = new Annotations(bridge, { submit: async request => { annotationMessages.push(request); return { accepted: true }; } });
+  bridge.on("annotation", (ref, reply) => void annotations.start(ref, undefined, true).then(() => reply(), error => reply(error.message)));
   bridge.idleTimeoutMs = 30000;
   bridge.beforeRelease = ref => annotations.detach(ref);
   // CDP can inspect closed roots for tests; ordinary page scripts cannot access them.
   async function annotationControl(selector, evaluate, value) {
     const entry = annotations.pages.get(afterRestart.ref);
     const { root } = await entry.cdp.send("DOM.getDocument", { depth: -1, pierce: true });
-    const findToolbar = node => node.attributes?.includes("data-dsh-annotation") ? node
-      : [...(node.children || []), ...(node.shadowRoots || [])].map(findToolbar).find(Boolean);
-    const host = findToolbar(root); assert.equal(host.shadowRoots[0].shadowRootType, "closed");
+    const host = findAnnotationToolbar(root); assert.equal(host.shadowRoots[0].shadowRootType, "closed");
     const { nodeId } = await entry.cdp.send("DOM.querySelector", { nodeId: host.shadowRoots[0].nodeId, selector });
     assert.ok(nodeId, `annotation control ${selector} exists`);
     const context = [...entry.contexts.values()].find(item => item.name === entry.world && item.auxData?.frameId === entry.frameId);
@@ -542,10 +669,27 @@ try {
   const fillAnnotation = text => annotationControl("textarea", (element, value) => { element.value = value; }, text);
   const waitAnnotation = text => annotationControl("output", (element, value) => {
     if (element.textContent.includes(value)) return;
-    return new Promise(resolve => { const observer = new MutationObserver(() => { if (element.textContent.includes(value)) { observer.disconnect(); resolve(); } }); observer.observe(element, { childList: true, subtree: true, characterData: true }); });
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { observer.disconnect(); reject(new Error(`Annotation did not reach ${value}: ${element.textContent}`)); }, 8000);
+      const observer = new MutationObserver(() => { if (element.textContent.includes(value)) { clearTimeout(timer); observer.disconnect(); resolve(); } });
+      observer.observe(element, { childList: true, subtree: true, characterData: true });
+    });
   }, text);
+  let annotatePopup;
+  const openAnnotatePopup = async () => {
+    annotatePopup = await browser.newPage();
+    await annotatePopup.goto(`chrome-extension://${bridge.id}/popup.html`);
+  };
+  await openAnnotatePopup();
+  await reopened.bringToFront();
+  const annotateCurrent = () => annotatePopup.evaluate(() => chrome.runtime.sendMessage({ type: "annotate" }));
+  assert.match((await annotateCurrent()).error, /打开要接收批注的聊天会话/);
   annotations.currentSession({ client: "browser-test", revision: 1, sessionId: "frontend-session", title: "Frontend test", active: true });
-  await annotations.start(afterRestart.ref);
+  if (process.env.DSH_TEST_ARTIFACTS) {
+    await annotatePopup.getByRole("button", { name: "批注当前页面" }).waitFor();
+    await annotatePopup.locator("body").screenshot({ path: path.join(process.env.DSH_TEST_ARTIFACTS, "annotation-entry.png") });
+  }
+  assert.equal((await annotateCurrent()).ok, true);
   const toolbar = reopened.locator('[data-dsh-annotation="toolbar"]');
   await reopened.evaluate(() => {
     window.pointerEffects = 0;
@@ -556,6 +700,27 @@ try {
   assert.equal(await reopened.locator("#out").textContent(), "", "selection must not activate the underlying button");
   assert.equal(await reopened.evaluate(() => document.querySelector('[data-dsh-annotation="toolbar"]').shadowRoot), null, "page scripts cannot rewrite the private annotation controls");
   await fillAnnotation("Make this button green");
+  await annotatePopup.close();
+  await openAnnotatePopup();
+  const anotherTab = await browser.newPage();
+  await anotherTab.goto(`${fixtureUrl}/?other-tab=1`);
+  await anotherTab.bringToFront();
+  assert.equal((await annotateCurrent()).ok, true, "popup immediately opens annotation in a newly loaded tab");
+  const anotherToolbar = anotherTab.locator('[data-dsh-annotation="toolbar"]');
+  await anotherToolbar.waitFor();
+  await anotherTab.locator("h1").click();
+  await anotherTab.keyboard.insertText("A separate draft");
+  await anotherTab.goto(`${fixtureUrl}/?other-tab=2`);
+  assert.equal((await annotateCurrent()).ok, true, "popup reopens annotation after navigation");
+  await anotherTab.locator("#save").click();
+  assert.equal(await anotherTab.locator("#out").textContent(), "", "new document starts with its own element picker");
+  await anotherTab.goto("about:blank");
+  assert.match((await annotateCurrent()).error, /无法批注/);
+  await anotherTab.close();
+  await reopened.bringToFront();
+  assert.equal((await annotateCurrent()).ok, true);
+  assert.equal(await annotationControl("textarea", element => element.value), "Make this button green", "switching back and reopening resumes the original draft");
+  await annotatePopup.close();
   if (process.env.DSH_TEST_ARTIFACTS) {
     await mkdir(process.env.DSH_TEST_ARTIFACTS, { recursive: true });
     await reopened.screenshot({ path: path.join(process.env.DSH_TEST_ARTIFACTS, "annotation-edit.png") });
@@ -583,6 +748,41 @@ try {
   assert.equal(annotationMessages.length, 2);
   assert.match(annotationMessages[1].content[0].text, /Second annotation/);
   assert.equal(annotationMessages[1].mode, "draft");
+  await reopened.evaluate(() => {
+    const outer = document.createElement("div"); outer.id = "outer-shadow";
+    outer.style.marginTop = "1000px";
+    outer.innerHTML = '<span id="annotation-target" hidden>Unrelated light DOM element</span>';
+    const open = outer.attachShadow({ mode: "open" });
+    open.innerHTML = '<div id="inner-shadow"></div><div id="closed-shadow" style="display:inline-block"></div>';
+    open.querySelector("#inner-shadow").attachShadow({ mode: "open" }).innerHTML =
+      '<button id="annotation-target" style="width:140px;height:30px">Open shadow target</button>';
+    open.querySelector("#closed-shadow").attachShadow({ mode: "closed" }).innerHTML =
+      '<button style="width:140px;height:30px">Closed shadow target</button>';
+    document.body.append(outer);
+  });
+  const shadowSelector = "#outer-shadow >> #inner-shadow >> #annotation-target";
+  const shadowPick = reopened.locator(shadowSelector);
+  await annotations.start(afterRestart.ref);
+  await shadowPick.click();
+  assert.ok(await reopened.evaluate(() => scrollY) > 500);
+  await fillAnnotation("Nested open shadow annotation");
+  await annotationControl('input[type="checkbox"]', element => { element.checked = true; });
+  await clickAnnotation("button.primary");
+  await waitAnnotation("已加入");
+  const openAnnotation = annotationMessages.at(-1);
+  assert.ok(openAnnotation.content[0].text.includes(shadowSelector));
+  assert.equal(await shadowPick.textContent(), "Open shadow target");
+  const cropped = Buffer.from(openAnnotation.content[1].data, "base64");
+  assert.equal(cropped.readUInt32BE(16), 140);
+  assert.equal(cropped.readUInt32BE(20), 30);
+  await annotations.start(afterRestart.ref);
+  const closedSelector = "#outer-shadow >> #closed-shadow";
+  await reopened.locator(closedSelector).click();
+  await fillAnnotation("Closed shadow host annotation");
+  await clickAnnotation("button.primary");
+  await waitAnnotation("已加入");
+  assert.ok(annotationMessages.at(-1).content[0].text.includes(closedSelector));
+  console.log("PASS: nested Shadow DOM picks and cropped screenshots retain the selected target after scrolling.");
   await reopened.reload();
   await toolbar.waitFor();
   assert.equal(await reopened.frameLocator("iframe:not(#upload-frame)").locator('[data-dsh-annotation="toolbar"]').count(), 0, "toolbar must not be injected into child frames");
@@ -609,7 +809,7 @@ try {
     : { applications: { plans: [], connectors: [], connections: [], policy: { askBeforeInstall: true, trustedPublishers: [] } } };
   const manager = await browser.newPage();
   const errors = []; manager.on("pageerror", error => errors.push(error.message));
-  await manager.goto(`http://127.0.0.1:${bridge.port}/manage`);
+  await manager.goto(bridge.approvalUrl("manage"));
   await manager.locator("#status").filter({ hasText: "本机连接已就绪" }).waitFor();
   await manager.getByRole("tab", { name: "应用程序" }).click();
   await manager.getByRole("cell", { name: "Unity", exact: true }).waitFor();
@@ -620,6 +820,7 @@ try {
     if (artifactDir) await manager.screenshot({ path: path.join(artifactDir, `management-${width}.png`), fullPage: true });
   }
   assert.deepEqual(errors, []); await manager.close(); await annotations.detach(afterRestart.ref);
+  console.log("PASS: trusted management link bootstraps the approval session and renders the app inventory.");
   assert.equal(await toolbar.count(), 0, "annotation close must remove the toolbar");
   await annotations.start(afterRestart.ref);
   await reopened.locator("#save").click();
@@ -633,7 +834,11 @@ try {
   assert.equal(await annotationControl(".draft-edit", element => element.textContent), "Unfinished draft", "selecting again stages the recovered note in the original page only");
   await clickAnnotation(".draft-edit");
   assert.equal(await annotationControl("textarea", element => element.value), "Unfinished draft", "the recovered note can be edited without losing its comment");
-  annotations.currentSession({ client: "browser-test", revision: 2, sessionId: "another-session", title: "Another conversation", active: true });
+  // Match the client overlay lifecycle: switching unmounts the old conversation
+  // before publishing the new one. Two active sessions intentionally retain the
+  // tab's existing binding instead of moving annotations across conversations.
+  annotations.currentSession({ client: "browser-test", revision: 2, sessionId: "frontend-session", title: "Frontend test", active: false });
+  annotations.currentSession({ client: "browser-test", revision: 3, sessionId: "another-session", title: "Another conversation", active: true });
   await annotations.start(afterRestart.ref);
   await reopened.locator("#save").click();
   await fillAnnotation("Second annotation");

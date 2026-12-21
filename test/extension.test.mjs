@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { build } from "esbuild";
+import { LEGACY_WEB_FRAME_LIMIT, WEB_FRAME_TOO_LARGE, responseFits } from "../extension/remote-limits.js";
 
 /** The shipped template: no token, so the extension asks DSH to pair. */
 const pairingBundle = await build({ entryPoints: ["extension/background.js"], bundle: true,
@@ -25,16 +26,18 @@ const bundle = await build({ entryPoints: ["extension/background.js"], bundle: t
 function event() {
   const listeners = [];
   return { listeners, addListener: fn => listeners.push(fn),
-    fire: (...args) => listeners.map(fn => fn(...args)) };
+    removeListener: fn => { const index = listeners.indexOf(fn); if (index >= 0) listeners.splice(index, 1); },
+    fire: (...args) => [...listeners].map(fn => fn(...args)) };
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 let uuidSequence = 0;
+const popupSender = { id: "test", url: "chrome-extension://test/popup.html" };
 
-function worker(stored = {}, tabs = [], code = bundle.outputFiles[0].text, session = {}, probe = async () => {}) {
+function worker(stored = { connectionMode: "local" }, tabs = [], code = bundle.outputFiles[0].text, session = {}, probe = async () => {}) {
   let load;
-  const pagePorts = [];
-  const sockets = [], timers = new Map(), detached = [], fetched = [], badges = [], probes = [];
+  const pagePorts = [], probes = [];
+  const sockets = [], timers = new Map(), detached = [], fetched = [], badges = [], titles = [], alarms = new Map();
   let sequence = 0;
   class Socket {
     static OPEN = 1;
@@ -55,12 +58,13 @@ function worker(stored = {}, tabs = [], code = bundle.outputFiles[0].text, sessi
         pagePorts.push(channel);
         return channel;
       },
-      onUpdated: event(), onCreated: event(), onRemoved: event(), onActivated: event() },
+      onUpdated: event(), onCreated: event(), onRemoved: event(), onActivated: event(), onAttached: event(), onDetached: event() },
     scripting: { executeScript: async () => [{ documentId: "doc", frameId: 0, result: "https://dsh.example" }] },
-    debugger: { onEvent: event(), onDetach: event(), attach: noop, detach: async target => detached.push(target.tabId) },
-    action: { setBadgeText: async options => badges.push(options.text), setBadgeBackgroundColor: noop, setTitle: noop },
-    runtime: { id: "test", onStartup: event(), onInstalled: event(), onMessage: event(), getURL: path => `chrome-extension://test/${path}` },
-    alarms: { onAlarm: event(), create: noop },
+    windows: { getAll: async () => [{ id: 1, type: "normal" }], onCreated: event(), onRemoved: event() },
+    debugger: { onEvent: event(), onDetach: event(), attach: noop, getTargets: async () => [], sendCommand: async () => ({}), detach: async target => detached.push(target.tabId) },
+    action: { setBadgeText: async options => badges.push(options.text), setBadgeBackgroundColor: noop, setTitle: async options => titles.push(options.title) },
+    runtime: { id: "test", onStartup: event(), onInstalled: event(), onMessage: event(), getManifest: () => ({ version: "0.3.1", version_name: "0.3.1-fork.1" }), getURL: path => `chrome-extension://test/${path}` },
+    alarms: { onAlarm: event(), get: async name => alarms.get(name), create: async (name, value) => alarms.set(name, value) },
     storage: { local: { get: () => new Promise(resolve => { load = resolve; }),
       set: async values => Object.assign(stored, values),
       remove: async keys => { for (const key of [].concat(keys)) delete stored[key]; } },
@@ -80,9 +84,102 @@ function worker(stored = {}, tabs = [], code = bundle.outputFiles[0].text, sessi
       return new Response(Buffer.from("89504e470d0a1a0a", "hex"));
     },
   });
-  const message = value => new Promise(resolve => chrome.runtime.onMessage.fire(value, { id: chrome.runtime.id }, resolve));
-  return { chrome, sockets, timers, detached, fetched, badges, probes, stored, pagePorts, message, initialize: () => load(stored) };
+  const message = value => new Promise(resolve => chrome.runtime.onMessage.fire(value, popupSender, resolve));
+  return { chrome, sockets, timers, detached, fetched, badges, titles, alarms, stored, probes, pagePorts, message, initialize: () => load(stored) };
 }
+
+test("opening a web tab waits for the selected normal window's committed URL and publishes its inventory", async () => {
+  const tabs = [{ id: 5, windowId: 2, title: "Other", url: "https://example.org/" }];
+  const running = worker({ connectionMode: "local" }, tabs);
+  running.chrome.windows.getAll = async () => [{ id: 1, type: "normal" }, { id: 2, type: "normal" }, { id: 3, incognito: true }];
+  running.chrome.windows.get = async id => ({ id, type: "normal", incognito: id === 3 });
+  const creates = [];
+  running.chrome.tabs.create = async options => {
+    creates.push(options);
+    const pending = { id: 6, windowId: options.windowId, pendingUrl: options.url };
+    tabs.push(pending); return pending;
+  };
+  running.initialize(); await flush();
+  const connection = running.sockets[0]; connection.open(); await flush();
+  assert.deepEqual(connection.messages.find(message => message.method === "dsh.inventory").params.windows, [{ id: 1 }, { id: 2 }]);
+  for (const [id, params] of [[1, [1, "file:///private"]], [2, [1, "http://localhost:43188/manage"]], [3, [3, "https://example.com/"]]]) {
+    await connection.onmessage({ data: JSON.stringify({ id, method: "dsh.openTab", params }) });
+    assert.match(connection.messages.find(message => message.id === id).error, /HTTP\/HTTPS URL|normal browser window/);
+  }
+  assert.equal(creates.length, 0);
+  const opening = connection.onmessage({ data: JSON.stringify({ id: 4, method: "dsh.openTab", params: [1, "https://example.com/"] }) });
+  await flush();
+  assert.equal(connection.messages.some(message => message.id === 4), false);
+  Object.assign(tabs[1], { title: "New tab", url: creates[0].url });
+  delete tabs[1].pendingUrl;
+  running.chrome.tabs.onUpdated.fire(6, { url: tabs[1].url }, tabs[1]);
+  await opening;
+  assert.deepEqual(JSON.parse(JSON.stringify(creates[0])), { windowId: 1, url: "https://example.com/", active: false });
+  const responseIndex = connection.messages.findIndex(message => message.id === 4);
+  assert.deepEqual(connection.messages[responseIndex].result, { tabId: 6 });
+  assert.ok(connection.messages.slice(0, responseIndex).some(message => message.method === "dsh.inventory"
+    && message.params.tabs.some(tab => tab.id === 6 && tab.windowId === 1 && tab.revision === 1)));
+  await connection.onmessage({ data: JSON.stringify({ id: 5, method: "dsh.tabState", params: [6] }) });
+  assert.deepEqual(connection.messages.find(message => message.id === 5).result, { url: "https://example.com/", title: "New tab", windowId: 1, revision: 1 });
+});
+
+test("worker restart reconciles only recorded debugger sessions owned by this extension", async () => {
+  const session = { browserSession: "browser-lifetime", ownedTabs: [7, 8, 9] };
+  const running = worker({ connectionMode: "local" }, [], bundle.outputFiles[0].text, session);
+  const probed = [];
+  running.chrome.debugger.getTargets = async () => [
+    { tabId: 7, attached: true }, { tabId: 8, attached: true }, { tabId: 9, attached: false }, { tabId: 10, attached: true },
+  ];
+  running.chrome.debugger.sendCommand = async target => {
+    probed.push(target.tabId);
+    if (target.tabId === 8) throw new Error("Debugger is not attached to this extension");
+    return {};
+  };
+  running.initialize(); await flush();
+  assert.deepEqual(probed, [7, 8]);
+  assert.deepEqual(running.detached, [7], "an attached flag must never authorize detaching another debugger");
+  assert.deepEqual(Array.from(session.ownedTabs), []);
+  assert.equal(running.sockets.length, 1, "connect only after old consumers have been released");
+});
+
+test("existing reconnect alarm keeps its scheduled deadline on worker wake", async () => {
+  const running = worker();
+  const existing = { scheduledTime: 1234, periodInMinutes: 0.5 };
+  running.alarms.set("reconnect", existing);
+  running.initialize(); await flush();
+  assert.equal(running.alarms.get("reconnect"), existing);
+});
+
+test("existing pong reports version and protocol drift without rejecting the connection", async () => {
+  const running = worker();
+  running.initialize(); await flush();
+  const connection = running.sockets[0]; connection.open(); await flush();
+  assert.equal(connection.messages.filter(message => message.method === "dsh.ping").length, 1);
+  const listener = running.chrome.runtime.onMessage.listeners[0];
+  for (const [params, expected] of [
+    [undefined, /协议修订不同或主机较旧/],
+    [{ version: "0.3.1-fork.1", protocolRevision: 0 }, /协议修订不同或主机较旧/],
+    [{ version: "0.3.1", protocolRevision: 1 }, /版本不同/],
+    [{ version: "0.3.1-fork.1", protocolRevision: 1 }, /^$/],
+  ]) {
+    await connection.onmessage({ data: JSON.stringify({ method: "dsh.pong", params }) });
+    const state = await new Promise(resolve => listener({ type: "status" }, popupSender, resolve));
+    assert.match(state.compatibilityWarning, expected);
+    assert.equal(state.connected, true, "compatibility hints must not block a paired bridge");
+  }
+});
+
+test("sleeping tabs are visible but fail attachment before renderer commands", async () => {
+  const running = worker({ connectionMode: "local" }, [{ id: 7, url: "https://example.com/", frozen: true }]);
+  let attaches = 0;
+  running.chrome.debugger.attach = async () => { attaches++; };
+  running.initialize(); await flush(); running.sockets[0].open(); await flush();
+  const connection = running.sockets[0];
+  assert.equal(connection.messages.find(message => message.method === "dsh.inventory").params.tabs[0].frozen, true);
+  await connection.onmessage({ data: JSON.stringify({ id: 1, method: "chrome.debugger.attach", params: [{ tabId: 7 }] }) });
+  assert.match(connection.messages.at(-1).error, /asleep/);
+  assert.equal(attaches, 0);
+});
 
 test("browser startup and alarms wait for saved settings without opening the popup", async () => {
   const running = worker({ connectionMode: "local", profile: "saved-profile" });
@@ -99,6 +196,8 @@ test("browser startup and alarms wait for saved settings without opening the pop
   await flush();
   const inventory = running.sockets[0].messages.find(message => message.method === "dsh.inventory");
   assert.equal(inventory.params.profile, "saved-profile");
+  assert.equal(inventory.params.extensionVersion, "0.3.1");
+  assert.equal(inventory.params.extensionVersionName, "0.3.1-fork.1");
   assert.ok([...running.timers.values()].some(timer => timer.interval && timer.delay === 20000));
 });
 
@@ -132,7 +231,7 @@ test("tab identity survives worker restart but changes with a new browser lifeti
 });
 
 test("a saved pause survives startup and reconnect alarms", async () => {
-  const paused = worker({ connectionMode: null });
+  const paused = worker({ connectionMode: "local", stopped: true });
   paused.chrome.alarms.onAlarm.fire({ name: "reconnect" });
   await flush();
   assert.equal(paused.sockets.length, 0);
@@ -179,15 +278,15 @@ test("disconnect releases control and reconnects without popup; pause remains re
   running.sockets[1].open();
   assert.equal([...running.timers.values()].filter(timer => timer.interval).length, 1);
   const listener = running.chrome.runtime.onMessage.listeners[0];
-  await new Promise(resolve => { assert.equal(listener({ type: "set-mode", mode: null }, { id: "test" }, resolve), true); });
+  await new Promise(resolve => { assert.equal(listener({ type: "toggle", stopped: true }, popupSender, resolve), true); });
   running.chrome.alarms.onAlarm.fire({ name: "reconnect" });
   await flush();
   assert.equal(running.sockets.length, 2);
-  const status = await new Promise(resolve => listener({ type: "status" }, { id: "test" }, resolve));
-  assert.equal(status.connectionMode, null);
+  const status = await new Promise(resolve => listener({ type: "status" }, popupSender, resolve));
+  assert.equal(status.stopped, true);
   assert.equal(status.connected, false);
   assert.equal(status.controlledTabs, 0);
-  await new Promise(resolve => listener({ type: "set-mode", mode: "local" }, { id: "test" }, resolve));
+  await new Promise(resolve => listener({ type: "toggle", stopped: false }, popupSender, resolve));
   assert.equal(running.sockets.length, 3);
 });
 
@@ -202,9 +301,12 @@ test("an unpaired extension shows its code, stores the handed token, and reconne
   await pairing.onmessage({ data: JSON.stringify({ method: "dsh.pairing",
     params: { id: "abc12345", code: "4821", expiresAt: Date.now() + 60000, port: 43188 } }) });
   await flush();
-  assert.equal(running.badges.at(-1), "4821", "the badge carries the code the user compares");
+  // A badge holds ~4 characters, so a 6-digit code is shown in the popup and the
+  // tooltip; rendering a truncated prefix would defeat the comparison.
+  assert.equal(running.badges.at(-1), "PAIR", "the badge signals pairing without truncating the code");
+  assert.match(running.titles.at(-1) ?? "", /4821/, "the tooltip carries the full code the user compares");
   const listener = running.chrome.runtime.onMessage.listeners[0];
-  const status = await new Promise(resolve => listener({ type: "status" }, { id: "test" }, resolve));
+  const status = await new Promise(resolve => listener({ type: "status" }, popupSender, resolve));
   assert.equal(status.paired, false);
   assert.equal(status.pairing.code, "4821");
   assert.equal(status.connected, false);
@@ -235,7 +337,7 @@ test("unpaired tab updates disclose no inventory and an expired socket requests 
     params: { code: "1234", expiresAt: Date.now() + 1000 } }) });
   await connection.close();
   const listener = running.chrome.runtime.onMessage.listeners[0];
-  const status = await new Promise(resolve => listener({ type: "status" }, { id: "test" }, resolve));
+  const status = await new Promise(resolve => listener({ type: "status" }, popupSender, resolve));
   assert.equal(status.pairing, undefined);
   [...running.timers.values()].find(timer => !timer.interval && timer.delay === 1000).fn();
   await flush();
@@ -249,7 +351,7 @@ test("unpairing clears the stored token and returns the extension to pairing", a
   await flush();
   running.sockets[0].open();
   const listener = running.chrome.runtime.onMessage.listeners[0];
-  await new Promise(resolve => listener({ type: "unpair" }, { id: "test" }, resolve));
+  await new Promise(resolve => listener({ type: "unpair" }, popupSender, resolve));
   await flush();
   assert.equal(running.stored.token, undefined);
   assert.equal(running.sockets.length, 2);
@@ -262,9 +364,9 @@ test("the port is configurable and a bad port is refused", async () => {
   await flush();
   assert.match(running.sockets[0].url, /:43188\/extension$/);
   const listener = running.chrome.runtime.onMessage.listeners[0];
-  const failed = await new Promise(resolve => listener({ type: "port", port: 70000 }, { id: "test" }, resolve));
+  const failed = await new Promise(resolve => listener({ type: "port", port: 70000 }, popupSender, resolve));
   assert.match(failed.error, /1-65535/);
-  await new Promise(resolve => listener({ type: "port", port: 43200 }, { id: "test" }, resolve));
+  await new Promise(resolve => listener({ type: "port", port: 43200 }, popupSender, resolve));
   await flush();
   assert.equal(running.stored.port, 43200);
   assert.match(running.sockets.at(-1).url, /:43200\/extension$/);
@@ -397,4 +499,95 @@ test("switching to remote cancels the local probe and an old probe cannot open a
   await flush();
   assert.equal(running.sockets.length, 0);
   assert.equal((await running.message({ type: "status" })).connectionMode, "remote");
+});
+
+
+test("remote frames preserve response IDs and use negotiated JSON byte limits", async () => {
+  const allowed = { id: 7, title: "Target", url: "https://example.com/", windowId: 2 };
+  for (const negotiated of [undefined, 2048, 512 * 1024]) {
+    const budget = negotiated ?? LEGACY_WEB_FRAME_LIMIT;
+    const running = worker({ connectionMode: "remote" }, [webTab, allowed]);
+    running.initialize(); await flush();
+    assert.equal((await running.message(openWeb)).ok, true);
+    const page = running.pagePorts[0];
+    assert.equal(page.options.documentId, "doc");
+    page.onMessage.fire({ type: "ready", maxResponseBytes: negotiated });
+    const frames = () => page.sent.filter(item => item.type === "frame").map(item => JSON.parse(item.data));
+    const inbound = value => page.onMessage.fire({ type: "frame", data: JSON.stringify(value) });
+    await flush();
+    assert.deepEqual(frames().find(frame => frame.method === "dsh.inventory").params.tabs.map(tab => tab.id), [7]);
+    let text = "x";
+    running.chrome.debugger.sendCommand = async () => ({ text });
+    inbound({ id: 1, method: "chrome.debugger.attach", params: [{ tabId: 7 }] });
+    await flush();
+    assert.deepEqual(frames().find(frame => frame.id === 1), { id: 1, result: {} });
+    const sendCommand = id => inbound({ id, method: "chrome.debugger.sendCommand", params: [{ tabId: 7 }, "Page.getLayoutMetrics"] });
+    sendCommand(2); await flush();
+    assert.deepEqual(frames().find(frame => frame.id === 2), { id: 2, result: { text: "x" } });
+    text = "汉".repeat(Math.ceil(budget / 2));
+    sendCommand(3); await flush();
+    assert.deepEqual(frames().find(frame => frame.id === 3), { id: 3, error: WEB_FRAME_TOO_LARGE });
+    assert.ok(page.sent.every(item => responseFits(item.data, budget)));
+  }
+});
+
+test("remote frames preserve read-only tab state, pairing isolation and popup activity", async () => {
+  const target = { id: 7, title: "Target", url: "https://example.com/", windowId: 2 };
+  const running = worker({ connectionMode: "remote", token: "existing-local-token", fileAccess: true }, [webTab, target,
+    { id: 8, url: "https://dsh.example/settings" }, { id: 9, url: "file:///test.html" },
+    { id: 10, url: "https://example.org/", incognito: true }, { id: 11, url: "http://127.0.0.1:43188/setup" }]);
+  running.initialize(); await flush();
+  await running.message(openWeb);
+  const page = running.pagePorts[0];
+  const inbound = value => page.onMessage.fire({ type: "frame", data: JSON.stringify(value) });
+  const frames = () => page.sent.filter(item => item.type === "frame").map(item => JSON.parse(item.data));
+  page.onMessage.fire({ type: "ready" }); await flush();
+  const inventory = frames().find(frame => frame.method === "dsh.inventory");
+  assert.deepEqual(inventory.params.tabs.map(tab => tab.id), [7]);
+  assert.deepEqual(inventory.params.windows, []);
+  assert.equal(running.fetched.length, 0);
+  for (const [id, tabId] of [[1, 7], [2, 8], [3, 9], [4, 10], [5, 11]]) {
+    inbound({ id, method: "dsh.tabState", params: [tabId] });
+  }
+  inbound({ id: 6, method: "dsh.openTab", params: [2, "https://example.com/"] });
+  inbound({ method: "dsh.paired", params: { token: "remote-not-a-pairing-token" } });
+  inbound({ method: "dsh.activity.state", params: { tabId: 7, active: true, action: "检查布局", stoppable: true } });
+  await flush();
+  assert.deepEqual(frames().find(frame => frame.id === 1).result,
+    { title: "Target", url: target.url, windowId: 2, revision: 0 });
+  for (const id of [2, 3, 4, 5]) assert.match(frames().find(frame => frame.id === id).error, /outside/);
+  assert.match(frames().find(frame => frame.id === 6).error, /locally paired/);
+  assert.equal(running.stored.token, "existing-local-token");
+  running.chrome.tabs.query = async () => [target];
+  assert.equal((await running.message({ type: "status" })).currentActivity.action, "检查布局");
+  const stopping = running.message({ type: "stop-operation" });
+  await flush();
+  const stop = frames().find(frame => frame.method === "dsh.activity.stop");
+  assert.equal(stop.params.tabId, 7);
+  inbound({ id: stop.id, result: { stopped: true } });
+  assert.equal((await stopping).stopped, true);
+  const annotating = running.message({ type: "annotate" });
+  await flush();
+  const annotation = frames().find(frame => frame.method === "dsh.annotation.start");
+  assert.equal(annotation.params.tabId, 7);
+  inbound({ id: annotation.id, result: { ok: true } });
+  assert.equal((await annotating).ok, true);
+  target.pendingUrl = "https://dsh.example/";
+  running.chrome.tabs.onUpdated.fire(7, { status: "loading" }, target);
+  assert.equal((await running.message({ type: "status" })).currentPageAvailable, false);
+  inbound({ id: 7, method: "dsh.tabState", params: [7] }); await flush();
+  assert.match(frames().find(frame => frame.id === 7).error, /outside/);
+});
+
+test("only the extension popup can switch connection modes", async () => {
+  const running = worker({ connectionMode: null });
+  running.initialize(); await flush();
+  const listener = running.chrome.runtime.onMessage.listeners[0];
+  const mode = { type: "set-mode", mode: "local" };
+  for (const sender of [{ id: "test" }, { id: "test", url: "https://example.com/" }, { id: "other", url: popupSender.url }]) {
+    assert.equal(listener(mode, sender, () => assert.fail("called for non-popup sender")), undefined);
+  }
+  assert.equal(running.sockets.length, 0);
+  await running.message(mode);
+  assert.equal(running.sockets.length, 1);
 });

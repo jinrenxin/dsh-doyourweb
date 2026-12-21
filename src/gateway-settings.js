@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { GATEWAY_RECOMMENDED_BYTES } from "../extension/remote-limits.js";
+import { approvalScript } from "./auth.js";
 
 const MIB = 1024 * 1024;
 const ACTIVE_FIBER = 2;
@@ -36,15 +37,16 @@ export function gatewaySettings(ctx) {
   return { status, save };
 }
 
-export function gatewaySettingsPage(key) {
+export function gatewaySettingsPage() {
   const nonce = randomBytes(16).toString("base64");
-  const script = `const key=${JSON.stringify(key)};
+  const script = `${approvalScript("transfer")}
 const form=document.querySelector('form'), value=form.elements.mib, preset=document.querySelector('#preset');
 const summary=document.querySelector('#effective'), notice=document.querySelector('#status');
 let editable=false, busy=false;
 function buttons(){value.disabled=form.elements.save.disabled=preset.disabled=busy||!editable}
 async function api(action,data={}){
-  const response=await fetch('/manage/api',{method:'POST',headers:{'Content-Type':'application/json','X-DSH-Key':key},body:JSON.stringify({action,...data})});
+  const key=await approvalReady;
+  const response=await fetch('/transfer/api',{method:'POST',headers:{'Content-Type':'application/json','X-DSH-Key':key},body:JSON.stringify({action,...data})});
   const result=await response.json();if(!response.ok)throw Error(result.error||response.status);return result;
 }
 function update(state){editable=state.editable;summary.textContent=Number.isSafeInteger(state.gatewayInboxBytes)?new Intl.NumberFormat('zh-CN').format(state.gatewayInboxBytes)+' 字节':'暂未读到生效值';buttons();}

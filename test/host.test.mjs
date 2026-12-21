@@ -32,3 +32,15 @@ test("host references and read tools prefer WebMCP and retain explicit DOM fallb
   () => lifecycle("routing", /PASS: host context and browser_read discover/));
 test("upload tool and batches only disclose exact user-supplied paths to selected tabs",
   () => lifecycle("upload-policy", /PASS: uploads require/));
+test("only original claimed user input grants access after context preparation",
+  () => lifecycle("original-input", /PASS: original user input/));
+test("a small initial snapshot budget explicitly requests a read",
+  () => lifecycle("small-budget", /PASS: small snapshot budget/));
+test("the session browser mode opens scoped tabs, requires native selection and revokes only mode grants",
+  () => lifecycle("session-access", /PASS: session browser tools scope/));
+
+test("session application access authorizes only the selected program and cancels on revoke",
+  () => lifecycle("application-access", /PASS: application access scopes tools/));
+
+test("multiple authorized tabs default to the most recently active tab when tab is omitted",
+  () => lifecycle("multi-tab-default", /PASS: omitted tab selects the most recently active/));

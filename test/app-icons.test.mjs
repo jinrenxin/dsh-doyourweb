@@ -29,7 +29,7 @@ test("failed icon reads retain app candidates without repeated extraction or rem
   assert.equal((await invalid.decorate(apps))[0].icon, undefined);
 });
 
-test("@ app candidates keep their program icon and the app management slash source is gone", async () => {
+test("@ app candidates keep their program icon without registering DoYourWeb slash sources", async () => {
   const sources = [], generic = () => null, specific = () => null;
   const app = { ref: "dsh-app://00000000-0000-0000-0000-000000000000/123456789012345678901234", name: "Editor", title: "Window", icon: png };
   const remote = { apps: async () => ({ ok: true, value: { apps: [app] } }) };
@@ -42,7 +42,7 @@ test("@ app candidates keep their program icon and the app management slash sour
   assert.equal(candidate.icon, specific);
   assert.equal(source.onPick({ candidate }).insert.source, "desktop-apps");
   assert.equal(candidate.value.includes(png), false);
-  assert.equal(sources.some(s => s.name === "doyourweb-manage"), false);
+  assert.equal(sources.some(s => s.trigger === "/"), false);
 });
 
 test("remote @ queries never fetch Host desktop apps and still list browser tabs", async () => {
@@ -69,5 +69,56 @@ test("remote @ queries never fetch Host desktop apps and still list browser tabs
     assert.equal(appRequests, 0);
     const [tab] = await sources.find(source => source.name === "browser-tabs").candidates({}, { query: "" });
     assert.equal(tab.name, "Remote browser tab");
+  }
+});
+
+test("client applies the active browser link to discovery, focus and polling then disposes it", { timeout: 2000 }, async () => {
+  const originalWindow = globalThis.window;
+  const fakeWindow = Object.assign(new EventTarget(), { location: { origin: "https://dsh.example.test" } });
+  globalThis.window = fakeWindow;
+  const key = "f".repeat(64), sources = [], disposers = [], listCalls = [], focusCalls = [];
+  const tab = { ref: "dsh-browser://web-test/1", title: "Remote", url: "https://example.com/", browser: "Edge" };
+  const browserTabs = {
+    async list(request) { listCalls.push(request); return { ok: true, value: { connected: true, tabs: [tab] } }; },
+    async focus(request) { focusCalls.push(request); },
+  };
+  const channel = new MessageChannel();
+  const stop = new AbortController();
+  let stopped, connectSignal;
+  const stream = {
+    async *[Symbol.asyncIterator]() { yield { type: "ready", key }; await new Promise(resolve => { stopped = resolve; }); },
+    dispose() { stopped?.(); },
+  };
+  const remoteLink = { connect(request, signal) { assert.deepEqual(request, {}); connectSignal = signal; return stream; } };
+  try {
+    const watchTabs = applyClient({
+      effect(factory) { const dispose = factory(); if (typeof dispose === "function") disposers.push(dispose); },
+      remote: { $mount() {} }, inputTriggers: { registerSource: source => sources.push(source) },
+      get: name => ({ "remote.browserTabs": browserTabs, "remote.doyourwebLink": remoteLink }[name]),
+    }, { browserIcon() {}, tabIcon() {} });
+    const browser = sources.find(source => source.name === "browser-tabs");
+    const changes = [];
+    const linked = new Promise(resolve => browser.subscribeLexicon({}, () => resolve()));
+    watchTabs.subscribeLink(() => changes.push(watchTabs.webScope().webKey));
+    fakeWindow.dispatchEvent(Object.assign(new Event("message"), {
+      source: fakeWindow, origin: fakeWindow.location.origin, ports: [channel.port1],
+      data: { source: "doyourweb-extension", type: "connect", version: 1 },
+    }));
+    await linked;
+    const [candidate] = await browser.candidates({ sessionId: "session-1" }, { query: "Remote", signal: stop.signal });
+    assert.equal(candidate.name, "Remote");
+    assert.deepEqual(listCalls, [{ webKey: key }, { query: "Remote", webKey: key, sessionId: "session-1" }]);
+    assert.equal(browser.openReference({}, browser.onPick({ candidate }).insert), true);
+    assert.deepEqual(focusCalls, [{ ref: tab.ref, webKey: key }]);
+    assert.deepEqual(changes, [key]);
+    assert.equal(connectSignal.aborted, false);
+    for (const dispose of disposers.splice(0).reverse()) dispose();
+    assert.deepEqual(changes, [key, undefined]);
+    assert.equal(connectSignal.aborted, true);
+  } finally {
+    stop.abort();
+    for (const dispose of disposers.reverse()) dispose();
+    channel.port1.close(); channel.port2.close();
+    globalThis.window = originalWindow;
   }
 });

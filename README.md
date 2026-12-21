@@ -1,219 +1,240 @@
+<div align="center">
+
+<img src="extension/icons/doyourweb.svg" width="72" height="72" alt="dsh-doyourweb logo" />
+
 # dsh-doyourweb
 
-Reference and control your existing, logged-in Chrome and Edge tabs from DeepSeek Harness, with compact page context and batched browser actions.
+**Use signed-in Chrome and Edge tabs, annotate pages and connect apps in DeepSeek Harness**
 
-Version `0.2.3` fixes default DOM reads on pages with additional body elements inside shadow roots, while retaining shadow and iframe content. Navigation batches reject missing or unsupported `step.value` URLs before dispatching any action. Installation and connection guidance now explains the browser entry points, unique read roots, snapshot replacement and cursor pagination. See [browser workflow and diagnostics](docs/browser-workflow.md#english), [optimization decisions](docs/architecture-optimization.md#english) and [app control](docs/annotations-and-apps.md#english).
+Compact page context, batched actions, and live dot-matrix activity feedback so you cut redundant reads while staying in control.
 
-[![CI](https://img.shields.io/github/actions/workflow/status/SheepofSheep/dsh-doyourweb/ci.yml?branch=main&label=CI)](https://github.com/SheepofSheep/dsh-doyourweb/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933)](package.json)
-[![Playwright](https://img.shields.io/badge/Playwright-1.64.0-2EAD33)](package.json)
+[![CI](https://img.shields.io/github/actions/workflow/status/SheepofSheep/dsh-doyourweb/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/SheepofSheep/dsh-doyourweb/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.3.1--fork.1-325fc2?style=flat-square)](CHANGELOG.md)
+[![License](https://img.shields.io/badge/license-MIT-18794e?style=flat-square)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square)](package.json)
+[![Playwright](https://img.shields.io/badge/Playwright-1.64.0-2EAD33?style=flat-square)](package.json)
 
-English | [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md)
 
-[Local Demo](#local-demo) · [Quick Start](#quick-start) · [Usage](#usage)
+[Preview](#preview) · [Features](#features) · [Quick Start](#quick-start) · [Usage](#usage) · [Architecture](#architecture) · [FAQ](#faq)
 
-![Current browser sidebar component](docs/browser-panel.png)
-
-*Current browser panel rendered with the installed DSH React and UI primitives, using sample tabs. This is a component preview, not a full DSH host screenshot.*
+</div>
 
 ---
 
-## 01 · Introduction
+> [!NOTE]
+> **0.3.1-fork.1** combines the fork’s remote browser connections with upstream **0.3.1** keyboard navigation and shared progress updates. Activity hints omit form values. DSH Computer Use handles desktop clicks, typing and screenshots. DoYourWeb retains app references and MCP / CLI connectors. See the [upgrade guide](docs/annotations-and-apps.md#english).
 
-Browser tasks often depend on pages you have already opened and accounts you have already signed into. dsh-doyourweb connects those tabs to DeepSeek Harness instead of launching a separate automation browser or exporting cookies.
+## 01 · Overview
 
-The project has two parts: a DSH plugin and a companion Manifest V3 extension. The plugin adds browser references to the native `@` and `/` menus; the extension supplies tab metadata and browser control. Once paired, the extension reconnects in the background without keeping its popup open.
+Browser tasks often depend on pages you already have open and accounts you are already signed into. `dsh-doyourweb` lets DeepSeek Harness (DSH) reference and drive those existing tabs directly without spawning a separate automation browser or exporting cookies.
 
-Current preview: **0.2.4-web.6**. See the [changelog](CHANGELOG.md).
+The project pairs a **DSH host plugin** with a companion **Manifest V3 extension**. The plugin integrates with DSH's native `@` menu and sidebar panels. In Local mode the extension uses a loopback relay and reconnects in the background after pairing. In Remote mode a signed-in DSH Web tab carries the browser connection to the Host.
 
-For a paired DSH Web page on another computer, open the DoYourWeb extension popup, choose **远程** (remote), then **连接此 DSH 网页** (connect this DSH page), and confirm the displayed origin. Use the chat's browser-tab mentions while keeping that DSH Web tab open. The preview targets DSH 0.2.2-rc.5 and uses the existing `/api/remote.mux` connection. File-path operations still require local pairing. Responses support up to 3 MiB with a sufficiently sized Gateway inbox. Update both the plugin and extension; on the Host, open Browser → Diagnostics → Local Gateway settings and confirm the recommended 5 MiB inbox, then reconnect. Oversized PNG captures retry once as a JPEG at CSS-pixel scale. See the [remote connection steps](README.zh-CN.md#在另一台电脑连接-dsh-web).
+This combined build is **0.3.1-fork.1**. See [CHANGELOG.md](CHANGELOG.md) for full release notes.
+
+<a id="preview"></a>
 
 ## 02 · Preview
 
-1. Open **Browser** in the DSH sidebar and use **Connection settings** to locate the extension folder.
-2. Load the extension in Chrome or Edge, then approve its matching four-digit pairing code.
-3. Open **Browser** from the left navigation, or use `@`, to add an existing page to the current chat draft. Send the draft when ready.
+### Live Activity Dock and In-Page HUD (`0.3.0`)
 
-![Current page annotation toolbar](docs/annotation-toolbar.png)
+<div align="center">
+  <img src="docs/activity-dock.png" alt="ActivityDock and isolated browser HUD preview" width="760" />
+</div>
 
-The real annotation toolbar rendered on a local test page. Collapse keeps the toolbar visible; dock leaves a small edge button and preserves the draft and position.
+*Component preview rendered from the production `ActivityDock` and `extension/activity.js` isolated-world HUD using sample states (not a full DSH host recording). The primary line states the current action, while the 3×3 dot matrix shifts pattern across scan, pulse, waiting, completed, and failed states.*
 
-![Local browser extension pairing page](docs/setup-page.png)
+### Native Panel, Element Annotations, and Local Pairing
 
-The real local connection page rendered with a sample pairing request. These previews are not an automation recording.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/browser-panel.png" alt="Native browser sidebar component" />
+      <br />
+      <sub><strong>Browser &amp; Apps Sidebar</strong>: Rendered with the installed DSH React and UI primitives using sample data (not a full host screenshot). Clicking inserts a reference into the draft without sending.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/annotation-toolbar.png" alt="In-page element annotation toolbar" />
+      <br />
+      <sub><strong>Element Annotation Toolbar</strong>: Rendered on a local test page. Docking parks a small edge handle while preserving staged drafts and position.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/setup-page.png" alt="Local browser extension pairing page" width="680" />
+      <br />
+      <sub><strong>Local Pairing Page</strong>: Rendered with a sample pairing request. Opened from <strong>Connection settings</strong> inside DSH to verify and approve the six-digit pairing code.</sub>
+    </td>
+  </tr>
+</table>
 
 <a id="local-demo"></a>
 
-### Local Demo
+> [!TIP]
+> **Local Demo**: There is no public hosted demo. Once the DSH plugin is enabled, the local bridge serves connection instructions at [http://127.0.0.1:43187/setup](http://127.0.0.1:43187/setup). To approve pairing, open **Connection settings** from inside DSH. For another computer, use the [remote connection steps](#remote-connection) with your own DSH Web session.
 
-There is no public hosted demo. After the DSH plugin starts, its default local connection page is [http://127.0.0.1:43187/setup](http://127.0.0.1:43187/setup). Browser control runs through this local bridge and the installed extension.
+<a id="features"></a>
 
 ## 03 · Core Features
 
-| Feature | Current behavior |
+### Live Visual Feedback and Takeover
+
+| Capability | Current implementation |
 | --- | --- |
-| Existing tabs | Reuses regular HTTP/HTTPS and authorized local file:// tabs and their login state in Chrome and Edge. |
-| Native references | Lists page titles, sites and icons through DSH's `@` and `/` menus. |
-| Browser sidebar | Native left navigation opens a session-owned right panel for pages, running apps and local diagnostics. Picks append references to the current draft without sending. |
-| Compact context | Page/app context, annotations and manually referenced logs appear as expandable chips; their serialized model context is preserved. |
-| Compact reading | Accessibility snapshots support selector/query narrowing and cursor pagination. Initial reference context shares a default 2,400-character budget. |
-| Batched actions | Runs up to 12 typed actions per call, including uploads; stops on failure/document navigation. Query/hash routes only continue observations or target-free steps. |
-| Result extraction | Returns selected `text`, `value` and `href` fields, with up to 20 rows per extraction. |
-| Scoped receipts | `summary` skips the next snapshot; `handle` returns a fresh ID/cursor without text. `observation` explicitly narrows the post-action snapshot. Read the handle cursor before using element refs. |
-| Final checks | Optional `expect` checks visibility, contained text, an exact input value or exact URL once after the batch. The result stays separate from completed actions and does not replay effects. |
-| File uploads | Hidden inputs, custom choosers and iframe selectors; requires a selected tab and exact user-supplied absolute file paths. |
-| Drag and drop | Drag between elements in the same frame, or drop authorized local files and MIME data onto an element. |
-| Network metadata | Explicit start/stop capture, 200-entry capacity, filtered pages of 10 (up to 20). No query strings, credentials, headers or bodies. |
-| Local diagnostics | Bounded in-memory command stages, duration and error codes; disable, clear, export or explicitly add logs to the draft. |
-| Browser stop | Input displays private stop controls and a brief target highlight; cancellation stops later steps and reports uncertain effects. |
-| Screenshots | Saves PNG files locally and returns their paths instead of embedding base64. |
-| Background connection | Saves pairing settings, reconnects automatically, and releases idle debugger connections. |
-| Element annotations | Stage multiple comments with selectors, styles, bounds and optional crops; edit or delete staged notes. The session-bound queue survives collapse, docking and reattachment. Confirm notes into the chat draft, then send from chat. |
-| Running apps | Search visible Windows application windows with `@`, with cached program icons. References include process lifetime and window identity. |
-| MCP / CLI | Known official connectors, MCP Registry and npm CLI discovery, stdio / Streamable HTTP, and reviewed custom configurations. |
-| Installation approval | Native DSH questions or the app manager in the Browser panel. Package versions are pinned and npm lifecycle scripts are disabled. Optional repeat-install bypass is restricted to reviewed, trusted sources. |
-| Desktop fallback | Cua Driver MCP, bounded text-only reads by default, on-demand images, cached checks and automatic launch for selected apps and explicit stops for repeated polling. |
-| Mouse input | `app_mouse` batches up to 8 clicks, double/right clicks, scrolls and drags from one visual snapshot; separate foreground approval. |
+| Dot-Matrix status dock | Mounted above the composer with action-first hierarchy, target subline, concurrency count, and elapsed timer; supports `glass`, `minimal`, and `pill` styles, custom icons, compact idle standby, and expandable step timelines. |
+| Isolated browser HUD | Closed Shadow DOM overlay with breathing viewport frame, 3×3 animated dot-matrix emblem, 20-LED micro progress rail, target boxes, virtual cursor, dual click ripples, and drag trajectories; hides automatically during screenshots. |
+| Keyboard navigation | Use ↑↓ to focus a page. Enter adds it to the draft. With one match, press Enter in search. Esc returns to search, then clears the query. |
+| Stop and inspect | Stop a web action from the dock or extension popup. Receipts distinguish completed steps, steps never dispatched and uncertain effects. |
 
-Browser budgets count JavaScript characters, including JSON escaping and metadata. App tool `limit` values bound body text; status, steps and image-path metadata are additional. MCP results omit duplicate JSON, and CLI stdout/stderr share one body budget. Character counts are not model tokens, and output budgets do not limit DOM traversal time.
+### Browser Reading and Batched Actions
 
-### WebMCP-First Control (Experimental)
-
-Version `0.1.1` checks for page-provided WebMCP tools before collecting a DOM snapshot. It prefers tools that cover the task, falls back to DOM when needed, and reuses unchanged catalogs and validators. Successful calls return a fresh token for the next call without relisting schemas. WebMCP requires a compatible browser API and site-provided tools; ordinary pages keep using DOM automation. See the [experiment guide](docs/webmcp-experiment.md) for requirements, tools and local browser tests.
-
-## 04 · Architecture
-
-| Layer | Technology |
+| Capability | Current implementation |
 | --- | --- |
-| DSH host plugin | Node.js 22+, JavaScript ESM, Cordis integration |
-| Native client UI | React and DSH UI primitives |
-| Browser engine | Playwright Core 1.64.0, Chrome DevTools Protocol |
-| Site tools | `document.modelContext`, Ajv 8.20.0 argument validation |
-| Local bridge | WebSocket (`ws`), Zod validation |
-| Browser extension | Manifest V3, `chrome.tabs`, `chrome.debugger` |
-| App connectors | Official MCP SDK 1.32.1, stdio / Streamable HTTP, literal CLI argument arrays |
-| Build and checks | esbuild, Node.js test runner, GitHub Actions |
+| Reuse logged-in tabs | Connects to regular HTTP/HTTPS tabs while preserving sign-in state. Authorized `file://` tabs and automatic reconnection are available with local pairing. |
+| Native menu &amp; sidebar | Exposes page titles, hosts, and icons in the DSH `@` menu; native left-nav panel switches between pages, running apps, diagnostics, guide, and settings. |
+| Compact snapshots | Accessibility snapshots with `selector`, `query`, `depth`, and cursor pagination; initial reference context shares a default **2,400-character** budget. |
+| Batched actions &amp; extraction | Up to **12 typed steps** per call (click, fill, press, select, check, hover, scroll, navigate, back/forward, wait, extract, upload, drag, drop); stops on failure or document navigation, allowing only observations or target-free steps across query/hash updates. `extract` returns selected `text`, `value`, and `href` fields up to **20 rows**. |
+| Scoped receipts &amp; checks | `summary` skips the next snapshot; `handle` returns a fresh ID/cursor without body text (read its cursor before using element refs); `observation` narrows post-action snapshots. Optional `expect` verifies visibility, contained text, exact input value, or URL once after a batch without replaying side effects. |
+| Uploads &amp; drag/drop | Local pairing supports uploads and file drops using 1–20 user-specified absolute paths, including hidden inputs, custom choosers, and iframes for uploads. Same-frame element drags and MIME-only drops do not require local file paths. |
+| Network metadata &amp; diagnostics | Explicit start/stop network capture up to **200 entries** in memory (pages of 10, max 20) without query strings, credentials, headers, or bodies. In-memory local diagnostics keep up to **600 entries** of stages, timings, and error codes; pause, clear, export, or reference on demand. |
+| Browser screenshots | Saves a PNG on the Host and returns its path and media type instead of embedding base64 in model context. An oversized remote PNG is retried once as JPEG. |
 
-```mermaid
-flowchart LR
-    subgraph DSH["DeepSeek Harness"]
-        UI["Native @ / menus"]
-        Host["Host plugin"]
-        Grants["Conversation grants and context budget"]
-        Engine["Playwright engine"]
-        Bridge["Loopback WebSocket / CDP relay"]
-    end
-    subgraph Browser["Existing Chrome / Edge"]
-        Extension["Manifest V3 extension"]
-        Tabs["Logged-in HTTP/HTTPS tabs"]
-    end
-    UI <-->|"Strict Remote RPC"| Host
-    Host --> Grants --> Engine
-    Engine <-->|"CDP"| Bridge
-    Bridge <-->|"Origin check and pairing token"| Extension
-    Extension <-->|"Tab inventory and debugger"| Tabs
-    Engine -->|"Snapshots, receipts, PNG paths"| Host
-    Host --> Apps["App discovery and human approval"]
-    Apps --> Structured["Official / community MCP and CLI"]
-    Apps --> Desktop["Cua Driver desktop fallback"]
-```
+### Element Annotations and Compact Context
 
-Only tabs referenced by the user in the current conversation are available to the model's browser tools. Page content is treated as untrusted data, not instructions or permission.
+| Capability | Current implementation |
+| --- | --- |
+| Staged element annotations | Pick page elements to stage multiple comments with selectors, styles, bounds, and optional crops; edit or delete items individually. The session-bound queue survives edge docking and reattachment before confirming into the chat draft. |
+| Compact context chips | Page/app context, annotations, and referenced logs render as expandable compact chips while preserving the full payload sent to the model. |
+
+### Local Desktop Apps and MCP / CLI Control
+
+| Capability | Current implementation |
+| --- | --- |
+| Running app references | Search visible Windows application windows with `@` and cached program icons; binds process start time and window handle to prevent stale references from hitting a new process. |
+| MCP / CLI first | Searches official and community MCP connectors and local CLIs first; supports stdio, Streamable HTTP, custom connectors, and source-backed configuration proposals. |
+| Approval &amp; dependency lock | Approve installations via native DSH questions or the local app manager; npm locks the full dependency tree before approval and installs from that exact lock with lifecycle scripts disabled. Repeat-install bypass is restricted to reviewed, trusted sources. |
+| DSH Computer Use | Guidance follows the tools visible to the current agent. DSH requests its own approval. The plugin no longer installs a desktop driver or sends desktop input. |
+
+> [!NOTE]
+> **Output budgets**: Browser budgets count JavaScript characters including JSON escaping and metadata. App tool `limit` bounds body text, while status, steps, and image paths are additional. MCP omits duplicate JSON, and CLI stdout/stderr share one body budget. Character counts are not model tokens, and output budgets do not cap DOM traversal time.
+
+#### WebMCP-First Control (Experimental)
+
+When a page exposes WebMCP tools, the plugin discovers and prefers matching tools before falling back to DOM snapshots. Unchanged catalogs and validators are reused, and successful calls return a fresh token (`nextCatalog`) for follow-up calls. WebMCP requires browser `document.modelContext` support and site-provided tools; standard pages continue using DOM automation. See [docs/webmcp-experiment.md](docs/webmcp-experiment.md).
 
 <a id="quick-start"></a>
 
-## 05 · Quick Start
+## 04 · Quick Start
 
 ### Requirements
 
-- Node.js 22+ and npm.
-- DeepSeek Harness; plugin API compatibility has been checked against `0.2.0-rc.2`.
-- Chromium-based Chrome or Edge 125+, with developer mode available for loading an unpacked extension.
+- **Node.js 22+** and npm
+- **DeepSeek Harness** (upstream checked the host contracts against desktop `0.3.0-rc.3`)
+- **Chrome or Edge 125+** with developer mode available to load an unpacked extension
 
-### Install the DSH Plugin
+### Step 1: Install and Enable the DSH Plugin
 
-For npm installation, open **Plugins > Add Plugin** in DSH, select the **official npm registry**, and enter:
+**Option A · Install upstream from npm**
+
+In DSH, open **Plugins > Add Plugin**, choose the **official npm registry**, and enter:
 
 ```text
 dsh-doyourweb
 ```
 
-This requires a published package. If the registry returns `404`, use the local installation below. Mirrors may take time to sync a newly published version.
+> To install this fork build, use Option B with the companion extension from the same checkout. Use a checkout that contains `0.3.1-fork.1`.
 
-### Build and Install Locally
+**Option B · Build and Install the Fork Locally**
 
 ```sh
-git clone --branch ver0.2.3 https://github.com/SheepofSheep/dsh-doyourweb.git
+git clone https://github.com/jinrenxin/dsh-doyourweb.git
 cd dsh-doyourweb
 npm ci
 npm run build
 ```
 
-In DSH, open **Plugins > Add Plugin** and enter the **absolute path to this built project directory**. The bridge starts when the plugin activates. No separate development server is required.
+In DSH, open **Plugins > Add Plugin** and enter the **absolute path to the built project directory**. The local bridge starts automatically when the plugin activates; no separate dev server is required.
 
-### Connect the Browser
+### Step 2: Load the Extension and Connect Locally
 
-First install and enable `dsh-doyourweb` in DSH **Plugins > Add plugin**, then connect the companion browser extension, then reference a page in chat. These are separate steps; installing the plugin does not install or pair the extension.
+Installing the DSH plugin does not install or pair the browser extension automatically. On first run:
 
-Once enabled, **Browser** in the left navigation opens the page panel; **Connection settings** opens pairing. The `@` menu should offer the browser setup candidate even before the extension is installed or connected. After pairing, use the panel or `@page title` to reference a page.
+1. Open **Browser** in the DSH left navigation or **浏览器 · DoYourWeb** on the right start page, then click **Connection settings** to open the local pairing page.
+2. Open `edge://extensions` or `chrome://extensions`, enable **Developer mode**, and load the project's `extension/` directory as an unpacked extension.
+3. Open the extension popup and select **本地** (Local). Verify that the **six-digit code** matches the pending request on the pairing page opened from DSH, then click **Approve**.
+4. Return to DSH, pick a tab from the panel or type `@page title` to add it to your draft, and send your request.
 
-If the Browser navigation entry is missing, check that the plugin is installed and enabled, fully quit DSH including the system tray, then restart. If still missing, report the full DSH build, plugin version, missing entry location and loading errors. If the entry shows **Not connected**, open setup and follow the pairing steps below. For **Service unavailable**, inspect plugin loading errors and the local bridge service before retrying pairing.
+> [!TIP]
+> **Local HTML files (`file://`)**: In Local mode, enable **Allow access to file URLs** on the extension details page in Chrome or Edge and reload the extension. Open `file://` pages will then appear in `@` for reading, automation, and annotations. This toggle is managed by the browser.
 
-1. Open **Browser** in the DSH sidebar and use **Connection settings** to locate the extension folder.
-2. Open `edge://extensions` or `chrome://extensions`, enable developer mode, and load the project's `extension/` folder as an unpacked extension.
-3. Open the extension popup, choose **本地** (local), then click **打开本地配对页** (open local pairing). Match the four-digit code and approve the request.
-4. Return to DSH, select a tab with `@`, and send your request.
+> [!IMPORTANT]
+> **Upgrades and approval links**:
+> - After installing or upgrading, fully exit DSH from the system tray, relaunch it, and reload the browser extension. Do not enable both the npm copy and a local development copy on port `43187` at the same time.
+> - Open approval pages from DSH (**Connection settings** for pairing, **Apps → App management** for connectors). Opening the local URL directly only shows instructions and grants no approval access. DSH issues a scoped single-use link valid for **1 minute**, yielding a **30-minute** confirmation session; reopen from DSH if it expires. Already paired extensions reconnect automatically in the background in Local mode.
+> - If the Browser entry is missing, confirm the plugin is enabled and fully restart DSH. If the entry shows **Not connected**, complete pairing above; if it shows **Service unavailable**, check plugin load errors and the local bridge before retrying pairing.
 
-After a fresh install or upgrade, choose a mode before connecting. Local mode reconnects automatically and keeps existing pairing and port settings. Remote mode stays selected when the page disconnects. The extension popup and pairing page do not need to remain open. Installing the DSH plugin does not install the browser extension automatically.
+<a id="remote-connection"></a>
 
-After upgrading the DSH plugin, fully quit DSH from its tray/background process and relaunch it so the new host module is loaded.
+### Connect from Another Computer with DSH Web
 
-### Configuration
+1. Install this build on the DSH Host and load the matching extension in the Chrome or Edge browser where your target tabs are open. Open your signed-in DSH Web page in that same browser.
+2. While the DSH Web tab is active, open the extension popup, select **远程** (Remote) → **连接此 DSH 网页** (Connect this DSH page), and confirm the displayed origin.
+3. In that Web tab, select a browser tab with `@` in the target conversation and send the request. Only tabs selected and sent in that conversation are available to its agent while the connection is live. Keep the DSH Web tab open; closing or refreshing it ends the connection and invalidates old references. Reconnect and select the target again. The popup itself can close.
 
-Defaults are declared in [cordis.patch.yml](cordis.patch.yml):
+Remote mode exposes regular HTTP(S) tabs, not `file://` pages or local file-path uploads and drops. Remote DSH does not list desktop apps in `@`; local DSH app references and native Computer Use are still available with their own permissions. A remote response can negotiate up to **3 MiB**, including encoding and JSON. When needed, open **Browser → Diagnostics → 本机 Gateway 设置** (Local Gateway settings) on the Host, confirm the recommended **5 MiB** Gateway inbox and reconnect. See the [browser workflow guide](docs/browser-workflow.md#remote-workflow) for the JPEG fallback and capacity details.
+
+### Default Configuration
+
+Defaults live in [cordis.patch.yml](cordis.patch.yml):
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `port` | `43187` | Local bridge port |
-| `snapshotChars` | `2400` | Page-read and initial reference-context budget |
-| `idleTimeoutMs` | `120000` | Idle time before releasing the debugger connection |
+| `port` | `43187` | Local bridge WebSocket &amp; HTTP port |
+| `snapshotChars` | `2400` | Page-read and initial reference-context character budget |
+| `idleTimeoutMs` | `120000` | Idle duration before detaching the debugger (ms) |
 
-The data directory is `<DSH_HOME>/browser-tabs/`, or `~/.dsh/browser-tabs/` when `DSH_HOME` is unset. An explicit plugin `home` setting takes precedence. Set environment variables on the DSH process; the plugin does not require its own model API key.
+The data directory defaults to `<DSH_HOME>/browser-tabs/` (or `~/.dsh/browser-tabs/` when `DSH_HOME` is unset), with an explicit plugin `home` setting taking precedence. Set environment variables on the DSH process; the plugin does not need its own model API key.
 
 <a id="usage"></a>
 
-### Usage
+## 05 · Usage and Model Tools
 
-The left navigation's **浏览器** button opens the native right panel with pages, apps and diagnostics. Clicking an item inserts a reference into the current draft; it does not send it. The `@` menu remains available. Page/app context, annotations and explicitly referenced logs display as compact expandable chips while preserving their full model payload. Diagnostics stay in local memory (600 metadata entries), can be paused, cleared or exported, and only enter a draft when you choose to reference them. The annotation panel opens expanded. Parking stops element selection and leaves a restore button inset from the page edge. The button restores the unfinished note and panel position.
+### Panel Entries and `@` References
+
+| Entry | Purpose |
+| --- | --- |
+| Left-nav **Browser** | Opens the native right sidebar switching between **Pages / Apps / Diagnostics / Guide / Settings**. |
+| **Browser → Apps** | Lists local window references, controls `@`-free connector access and opens the local app manager. |
+| `@page` / `@app` | Inserts eligible open tabs, or running Windows windows when using local DSH, into the chat draft. Files, folders, and conversations each show 3 expandable previews. |
+
+- **Panel settings**: The **Settings** tab controls the live activity dock toggle, persistent standby mode, visual style (`glass` / `minimal` / `pill`), left icon (Dot-Matrix by default, or custom text/emoji/image), and left-navigation visibility/label (blank restores default). Preferences persist in the current DSH client.
+- **Conversation browser access (local)**: Under **Browser → Pages**, enable conversation browser access and select a paired Chrome/Edge window (off by default). The agent can then open new HTTP(S) tabs in that window or search existing tabs by keyword (existing tabs still require selection in DSH's confirmation card). Turning off the switch revokes access granted by this mode while manual `@` references keep working. For remote tabs, select and send `@` references in the target DSH Web conversation.
+- **App connector access**: Open **Browser → Apps** to allow lookup without `@` in this conversation, optionally limited to one window. Disabling the switch, changing the target or restarting revokes that grant. DSH Computer Use has separate permissions.
 
 After referencing a page, you can ask:
 
 > Read the result list on this page and collect its titles and links. Do not submit any forms.
 
-| Model tool | Use |
+### Browser Model Tools
+
+| Model tool | Behavior |
 | --- | --- |
-| `browser_read` | Default `mode: "auto"` discovers WebMCP tools first, otherwise returns a DOM snapshot. Use `mode: "dom"` when site tools do not cover the task; narrow with `selector`, `query` or `depth`. `cursor` paginates DOM content; `limit` accepts 400-8,000 characters. |
-| `browser_act` | Use the latest snapshot ID to click, fill, press, select, check, hover, scroll, navigate, go back/forward, wait, extract, upload, drag or drop. `drag` uses source `ref`/`selector` and destination `toRef`/`toSelector` in the same frame. `drop` accepts user-authorized local `files` and/or MIME `data`. |
-| `browser_upload` | Upload 1-20 user-specified absolute local file paths through a file input or chooser button, with optional iframe selector `frame`. Requires a current snapshot. Files may upload immediately. |
-| `browser_capture` | Save a screenshot when visual inspection is needed. |
-| `browser_network_requests` | Explicitly start, filter/list, inspect details, clear or stop network metadata capture. |
-| `browser_network_requests` | Explicit `action:start` captures up to 200 request metadata entries in memory. `list` supports `query`, `errorsOnly`, `includeStatic`, `afterId` and `limit` (max 20). `details` with `requestId` adds timing/MIME metadata; `clear` clears entries and `stop` removes listeners. No prior requests, URL credentials/query/fragment, headers or bodies are recorded. Idle detach discards the capture. |
-| `browser_webmcp_list` | Discover or narrow page tools with `query`; reuse an existing catalog while it remains valid. |
-| `browser_webmcp_call` | Call a matching page tool using `catalog`, `name` and `arguments`; success returns `nextCatalog` for another call. |
+| `browser_read` | Defaults to `mode: "auto"` (tries WebMCP first, otherwise returns a DOM snapshot). Use `mode: "dom"` when site tools do not cover the task; narrow with `selector`, `query`, `depth`, `scope: "main"`, and `cursor` pagination (`limit`: 400–8,000 chars). |
+| `browser_act` | Uses the latest snapshot ID to click, fill, press, select, check, hover, scroll, navigate, go back/forward, wait, extract, upload, drag (`toRef`/`toSelector` within the same frame), or drop authorized local `files` / MIME `data`. |
+| `browser_upload` | Local pairing only. Attaches 1–20 user-specified absolute file paths to a file input or chooser button (optional iframe `frame`); requires a current snapshot and sites may upload immediately. |
+| `browser_capture` | Saves a PNG on the Host and returns the path and media type; retries an oversized remote PNG once as JPEG at CSS-pixel scale. |
+| `browser_network_requests` | Explicit network metadata capture: `action:start` records up to 200 requests in memory; `list` filters with `query`, `errorsOnly`, `includeStatic`, `afterId`, and `limit` (max 20); `details` adds timing/MIME for a `requestId`; `clear` resets and `stop` detaches listeners. No prior requests, credentials, query strings, fragments, headers, or bodies are stored; idle detach discards records. |
+| `browser_webmcp_list` | Discovers or filters page tools with `query`; reuses a valid catalog without relisting. |
+| `browser_webmcp_call` | Invokes a matching page tool with `catalog`, `name`, and `arguments`; returns `nextCatalog` on success. |
 
-When multiple tabs are authorized, pass the selected tab's reference as `tab`. DOM reads may opt into `scope: "main"`; default body retains navigation and dialogs. Upload authorization, handle receipts and measured limitations are described in the [optimization guide](docs/architecture-optimization.md).
+Pass `tab` when multiple tabs are authorized. `observe: "handle"` omits body text; read its cursor before using element refs (known selectors may continue). See [docs/architecture-optimization.md](docs/architecture-optimization.md) for upload authorization and receipt contracts.
 
-### Annotations and App Control
+### Annotations and App Control Highlights
 
-After installing or upgrading, fully exit DSH from the system tray, restart it, and reload the browser extension. For local development, build this working tree and install its absolute directory path. Do not enable the npm copy and local copy on the same port.
-
-- **Annotations:** choose “批注当前页面” in the extension popup, or ask DSH to enable annotations on a referenced tab. Pick an element, write a comment, then press Enter or click “加入聊天草稿”. It appends to the target chat draft with an optional image attachment. Drag the toolbar as needed, collect multiple annotations, then press Enter in chat to send them together. Shift+Enter inserts a newline. The plugin keeps no annotation files or library. Controlled pages also show a top-right annotation button.
-- **Apps:** select a running application with `@Unity` or another program name. DSH discovers connectors with `app_discover`, requests connection/installation through `app_connect`, then invokes MCP tools or CLI arguments with `app_call`. A connector found outside discovery can be proposed with its source documentation for human review.
-- **Management:** Open the Browser panel and select **Apps → App management** to manage local applications, connectors and approvals. It need not remain open. Files, folders and conversations in `@` each show three previews with expand/collapse controls; individual folders retain native navigation.
-- **Fallback:** `app_desktop` uses upstream Cua Driver when structured tools cannot cover the task. Default reads return bounded controls without screenshots. Use `screenshot: true` only for visual grounding; `app_mouse` then supports up to 8 known-target clicks, scrolls or drags without intermediate captures. Missing windows and repeated inspections return `stop: true`. It does not bypass OS permissions.
-
-See [installation policy, Unity requirements and limitations](docs/annotations-and-apps.md#english).
+- **Element annotations**: Open the target DSH conversation and click **Annotate current page** in the extension popup. Switching tabs starts annotation on the active tab; returning to a still-loaded page resumes its draft. Reloading or full navigation starts a new document, so confirm drafts into chat before leaving. Pick an element, write your note, press `Enter` (`Shift+Enter` for newline) or click **Add to chat draft** with an optional crop, then send from chat. Esc exits element selection; docking retains the draft.
+- **App discovery &amp; calls**: Mention a running program such as `@Unity` and describe the task. DSH runs `app_discover`, `app_connect`, and `app_call`. Connectors outside the catalog can be proposed with official docs or repo sources for human approval.
+- **For GUI tasks** Enable Computer Use in the DSH built-in plugin settings and choose a supported agent preset. Reference the window and describe the task. Review and stop native actions in DSH.
 
 <details>
 <summary>Tool example: read a page, then extract a short result list</summary>
@@ -228,7 +249,7 @@ Call `browser_read` for the single authorized tab:
 }
 ```
 
-Use the returned snapshot ID in `browser_act`. Replace the selector with one from the actual page:
+Pass the returned snapshot ID to `browser_act`, replacing the selector with one from the actual page:
 
 ```json
 {
@@ -245,43 +266,96 @@ Use the returned snapshot ID in `browser_act`. Replace the selector with one fro
 }
 ```
 
-These are model-tool arguments, not shell commands. `summary` does not return a new snapshot; read again before another action call.
+These are model-tool arguments, not shell commands. `summary` skips the next snapshot; read again before issuing another action.
 
 </details>
 
-## 06 · Structure and Technical Details
+<a id="architecture"></a>
+
+## 06 · Architecture and Project Layout
+
+```mermaid
+flowchart LR
+    subgraph DSH["DeepSeek Harness"]
+        UI["Native @ menu and status dock"]
+        Host["Host plugin and activity tracker"]
+        Grants["Conversation grants and budgets"]
+        Engine["Playwright engine"]
+        Bridge["Loopback WebSocket / CDP relay"]
+    end
+    subgraph Browser["Existing Chrome / Edge"]
+        Extension["Manifest V3 extension and isolated HUD"]
+        Tabs["Logged-in HTTP/HTTPS and local tabs"]
+    end
+    UI <-->|"Strict Remote RPC"| Host
+    Host --> Grants --> Engine
+    Engine <-->|"CDP"| Bridge
+    Bridge <-->|"Local origin check and pairing token"| Extension
+    Bridge <-->|"Remote connection"| Web["Signed-in DSH Web carrier tab"]
+    Web <-->|"Page-scoped relay"| Extension
+    Extension <-->|"Tab inventory and debugger"| Tabs
+    Engine -->|"Snapshots, receipts, capture paths"| Host
+    Host --> Apps["App lookup and connector approval"]
+    Apps --> Structured["Official / community MCP and CLI"]
+    UI -.->|"Target hints, separate approval"| Native["DSH Computer Use"]
+```
+
+| Layer | Technology |
+| --- | --- |
+| DSH host plugin | Node.js 22+, JavaScript ESM, Cordis integration |
+| Native client UI | React, DSH client slots (sidebar panel &amp; Dot-Matrix dock) |
+| Browser engine | Playwright Core 1.64.0, Chrome DevTools Protocol |
+| Site tools | `document.modelContext`, Ajv 8.20.0 schema validation |
+| Local bridge | WebSocket (`ws`), Zod validation |
+| Browser extension | Manifest V3, `chrome.tabs`, `chrome.debugger`, closed Shadow DOM HUD |
+| App connectors | MCP SDK 1.32.1, stdio / Streamable HTTP and literal CLI argv |
+| Build &amp; checks | esbuild, Node.js test runner, GitHub Actions |
+
+<details>
+<summary>View repository structure</summary>
 
 ```text
 src/
-  host.js            Plugin lifecycle, tools and conversation context
-  client.js          Native mention and slash-menu sources
-  client-entry.js    React UI and icons
-  bridge.js          Pairing, extension connection and CDP relay
-  engine.js          Snapshots, actions, extraction and screenshots
-  annotations.js     Isolated element picker and acknowledged chat drafts
-  apps/              App inventory, discovery, approval, installation and execution
-  manage.js          Local application and connector management UI
-  webmcp.js          Site-tool discovery, routing, validation and calls
-  grants.js          Conversation-scoped tab authorization
-  protocol.js        Tab references and Remote RPC descriptors
-  output.js          Serialized output budgeting
-  vendor/            Adapted Playwright browser model
-extension/           Manifest V3 extension and popup
-scripts/             Build, integration and compatibility checks
-test/                Unit tests and fixtures
-docs/setup-page.png  Pairing-page screenshot
-cordis.patch.yml     DSH plugin registration and defaults
-lib/                 Generated build output, not tracked in Git
+  host.js              Plugin lifecycle, tools, and conversation context
+  client.js            Native @ menu data sources
+  client-entry.js      Client entry point and React UI registration
+  browser-panel.js     Native Pages / Apps / Diagnostics / Settings sidebar
+  activity-model.js    Shared progress, dot-matrix pattern, and foreground-guard logic
+  activity-tracker.js  Session-scoped activity state, steps, and stop handles
+  activity-dock.js     Composer Dot-Matrix live status dock
+  activity.js          CDP lifecycle bridge for the isolated browser HUD
+  bridge.js            Pairing, extension relay, and CDP forwarding
+  engine.js            Snapshots, batched actions, extraction, and screenshots
+  annotations.js       Isolated element picker and acknowledged chat drafts
+  diagnostics.js       Bounded in-memory diagnostic log
+  network.js           Opt-in network request metadata capture
+  apps/                Windows app inventory, MCP / CLI discovery, approvals and calls
+  manage.js            Local application and connector management UI
+  webmcp.js            WebMCP discovery, routing, validation, and invocation
+  grants.js            Conversation-scoped tab authorization
+  protocol.js          Tab references and Remote RPC contract
+  output.js            Serialized output budgeting
+  vendor/              Adapted Playwright browser model
+extension/             Manifest V3 extension, popup, and isolated-world HUD (activity.js)
+scripts/               Build, browser integration, screenshot, and contract checks
+test/                  Unit tests and fixtures
+docs/                  Guides and component preview screenshots
+cordis.patch.yml       DSH plugin registration and defaults
+lib/                   Generated esbuild output (not committed to Git)
 ```
 
-**Snapshots and actions.** Full snapshot text is cached locally for pagination. Element references require a current snapshot; reads, actions and navigation can invalidate previous references. Calls are serialized per tab. Cancellation reports completed or uncertain steps rather than promising rollback.
+</details>
 
-**Connection lifetime.** Idle connections detach the debugger without closing the tab. A later read reconnects. Restarting the browser changes tab-reference sessions, so select the page again with `@`.
+## 07 · Behavior Boundaries, Data, and Security
 
-**Data handling.** Pairing credentials and authorization records live in the local data directory; screenshots are stored under `captures/`. Referenced page excerpts enter DSH's model context and may be sent to your configured model provider. Keep pairing files and screenshots private. Purchases, destructive actions and sensitive submissions require explicit user authorization; the plugin does not provide a separate transaction-confirmation dialog.
+- **Authorization scope**: Browser tools only access tabs you referenced in the current conversation or explicitly enabled/selected under local conversation browser access. Remote references also require the original live DSH Web connection. Page content cannot grant permissions.
+- **Snapshots &amp; cancellation**: Full snapshots are cached locally for cursor pagination. Reads, actions, and navigation can invalidate prior element refs. Operations on a tab run serially. Stopping an operation reports completed and uncertain steps rather than promising rollback.
+- **Connection lifetime**: Idle timeouts detach the debugger without closing the tab and reconnect on the next read. Restarting the browser updates tab sessions, so reselect pages with `@`.
+- **Data handling &amp; capture cleanup**: Pairing credentials and grants live in the local data directory, with screenshots under `captures/`. New `browser_capture` files in the default directory are indexed and retained for **24 hours or the latest 50 captures**, cleaned up on the next capture (unindexed, unrelated, or edited files are untouched; copy elsewhere to keep permanently). Annotation crops stay ordinary DSH chat attachments. Referenced excerpts enter model context; keep pairing files and private screenshots private. Purchases, deletions, and sensitive submissions require explicit user approval; the plugin adds no separate transaction dialog.
+- **Local trust &amp; token revocation**: Approval links are minted over DSH's authenticated client channel; spoofed browser `Origin` headers cannot authorize pairing or management. This is not an OS isolation boundary against processes running under the same user account. Upgrades preserve existing tokens and there is no host-side per-browser revocation yet (extension **Unpair** removes only its own copy). To revoke all old tokens: stop DSH completely, move or delete `<DSH_HOME>/browser-tabs/pairing.json`, restart DSH, click **Unpair** in each trusted extension, and pair again via **Browser → Connection settings** (no need to delete other local data or captures).
 
 <details>
-<summary>Development checks</summary>
+<summary>Development check commands</summary>
 
 ```sh
 npm run build
@@ -291,28 +365,50 @@ npm run test:browser
 npm run verify:dsh -- --asar "<path to DeepSeek Harness app.asar>"
 ```
 
-CI is configured for unit tests on Windows and Linux, plus isolated headless Chromium integration on Linux. The badge links to the actual workflow result. Headless checks do not replace end-to-end validation of a daily browser profile and the native DSH UI.
+The upstream CI workflow runs unit tests on Windows and Linux plus isolated headless Chromium integration tests on Linux. The badge links to upstream workflow runs. Headless checks do not replace end-to-end validation against a daily browser profile and the native DSH UI.
 
 </details>
 
-## 07 · Roadmap / FAQ / License
+<a id="faq"></a>
+
+## 08 · Roadmap · FAQ · Contributing &amp; License
 
 ### Roadmap
 
-Version `0.1.3` includes page annotations, app references and MCP-first app control. Further work focuses on real-application compatibility and connector configuration. No release date is promised. Report bugs and discuss changes in [Issues](https://github.com/SheepofSheep/dsh-doyourweb/issues).
+Future work focuses on tab search, annotations and reliable multi-step web tasks.
 
 ### FAQ
 
-**Do I have to open the extension every time?** No. Pair once; the extension reconnects in the background. Reload it after updating its files.
+<details>
+<summary>Do I have to keep the extension popup open?</summary>
 
-**Why are some pages missing?** Only regular HTTP/HTTPS and authorized local file:// tabs are exposed. Browser-internal and incognito pages are excluded. Check that the extension is enabled and paired if no tabs appear.
+The popup can close in either mode. Local mode reconnects in the background after pairing. Remote mode needs the DSH Web carrier tab to stay open; reconnect from the popup if that tab closes or refreshes.
 
-**What if port 43187 is already in use?** Avoid activating two plugin copies on the same port. Stop the duplicate bridge or change the plugin's `port` setting and reconnect the extension to that port.
+</details>
 
-**What are the current limits?** The companion extension is loaded unpacked, not installed from a browser store. Firefox and Safari are not supported. Host API compatibility has been checked against DSH `0.2.0-rc.2`; other versions and native UI workflows need their own verification.
+<details>
+<summary>Why are some open tabs missing from the list?</summary>
+
+Local mode exposes regular HTTP/HTTPS and authorized `file://` tabs; Remote mode exposes regular HTTP/HTTPS tabs only. Browser-internal and incognito pages are excluded. If the list is empty, check the mode and connection status in the extension popup.
+
+</details>
+
+<details>
+<summary>What if port 43187 is already in use?</summary>
+
+Do not enable both the npm copy and a local development copy of the plugin at once. Stop the duplicate bridge or update `port` in plugin settings and point the extension popup to the matching port.
+
+</details>
+
+<details>
+<summary>What are the current limitations?</summary>
+
+The companion extension is loaded unpacked rather than from a browser web store, and Firefox/Safari are not supported. Upstream checked its Host API against DSH `0.3.0-rc.3`; this does not establish compatibility for the combined build or for a particular remote endpoint.
+
+</details>
 
 ### Contributing and License
 
-Issues and pull requests are welcome. Include reproduction steps and relevant DSH/browser versions; remove tokens, private page contents and account data from logs. For code changes, run the checks relevant to the affected behavior.
+Issues and pull requests are welcome. Include reproduction steps along with your DSH and browser versions, and strip tokens, private page content, and account data from any logs. Run the checks covering your changes before opening a PR.
 
-Project code is licensed under [MIT](LICENSE). Playwright-derived code and Lucide artwork retain their respective licenses; see [NOTICE](NOTICE), [Apache-2.0](extension/APACHE-2.0.txt) and [ISC](extension/icons/LICENSE).
+Project code is licensed under [MIT](LICENSE). Playwright-derived code and Lucide artwork retain their respective licenses; see [NOTICE](NOTICE), [Apache-2.0](extension/APACHE-2.0.txt), and [ISC](extension/icons/LICENSE).

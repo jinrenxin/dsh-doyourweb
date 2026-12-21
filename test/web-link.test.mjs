@@ -18,7 +18,7 @@ async function connect(links, kind = "owner") {
 }
 
 function inventory(url, extras = []) {
-  return { method: "dsh.inventory", params: { profile: "persisted", browserSession: "same-extension-session", browser: "Chrome",
+  return { method: "dsh.inventory", params: { profile: "persisted", browserSession: "same-extension-session", browser: "Chrome", windows: [{ id: 9 }],
     tabs: [{ id: 42, title: "Fixture", url }, ...extras] } };
 }
 
@@ -34,6 +34,8 @@ test("web relay isolates inventories, pins commands and grants to the selected c
   const resultA = links.list("", a.key, "session-a"), resultB = links.list("", b.key, "session-b");
   assert.deepEqual(resultA.tabs.map(tab => tab.url), ["https://example.com/first"]);
   assert.deepEqual(resultB.tabs.map(tab => tab.url), ["https://example.net/second"]);
+  assert.deepEqual(bridge.accessWindows(), [], "a page link never grants direct access to a browser window");
+  assert.equal(bridge.hasLocalProfiles(), false);
   const [first] = resultA.tabs, [second] = resultB.tabs;
   assert.notEqual(first.ref, second.ref, "same reported tab ID remains distinct across browsers");
   assert.equal(links.authorize(first.ref, "session-b"), false);

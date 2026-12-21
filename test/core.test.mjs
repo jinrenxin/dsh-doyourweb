@@ -49,9 +49,9 @@ test("Remote descriptors carry strict codecs the DSH client gateway mounts", () 
   const strict = codec => codec.mode === "strict" && typeof codec.typeSymbol === "string"
     && codec.typeSymbol.length > 0 && typeof codec.create === "function"
     && typeof codec.create().parse === "function";
-  assert.equal(descriptors.length, 7);
+  assert.equal(descriptors.length, 13);
   for (const descriptor of descriptors) {
-    assert.match(descriptor.id, /^dsh-doyourweb#browserTabs\/(list|setup|focus|apps|annotationSession|manage|diagnostics)$/);
+    assert.match(descriptor.id, /^dsh-doyourweb#browserTabs\/(list|access|setAccess|appAccess|setAppAccess|setup|focus|apps|annotationSession|manage|diagnostics|activity|stopActivity)$/);
     assert.equal(descriptor.invocation.kind, "direct");
     assert.deepEqual(descriptor.cancellation, { parameter: "signal" });
     assert.ok(strict(descriptor.result), `${descriptor.method} result needs a strict codec`);
@@ -65,6 +65,9 @@ test("Remote descriptors carry strict codecs the DSH client gateway mounts", () 
   const parse = (method, value) => byMethod.get(method).parameters[0].codec.create().parse(value);
   assert.deepEqual(parse("list", { query: "docs" }), { query: "docs" });
   assert.deepEqual(parse("list", {}), {});
+  assert.deepEqual(parse("setAccess", { sessionId: "abc", enabled: true, profile: "browser", windowId: 3 }),
+    { sessionId: "abc", enabled: true, profile: "browser", windowId: 3 });
+  assert.throws(() => parse("setAccess", { windowId: -1 }), /nonnegative integer/);
   assert.deepEqual(parse("setup", {}), {});
   assert.deepEqual(parse("focus", { ref: "dsh-browser://abc/1" }), { ref: "dsh-browser://abc/1" });
   assert.throws(() => parse("focus", { ref: 1 }), /must be a string/);
@@ -113,7 +116,8 @@ test("pairing hands the token only to the request the user approved", async () =
     bridge.acceptPairing(socket);
     const challenge = sent[0];
     assert.equal(challenge.method, "dsh.pairing");
-    assert.match(challenge.params.code, /^[0-9]{4}$/);
+    assert.match(challenge.params.code, /^[0-9]{6}$/,
+      "the code must be wide enough that guessing it is not viable at the request rate the bridge accepts");
     assert.equal(challenge.params.port, bridge.port);
     assert.equal(bridge.pairings.list().length, 1);
     // Denying or approving a stale id must not hand out the token.
@@ -148,6 +152,7 @@ test("the setup page serves the pairing request and refuses forged posts", async
     const request = bridge.pairings.list()[0];
     assert.match(page, new RegExp(request.code));
     assert.match(page, /\/setup\/pair/);
+    assert.equal(page.includes('name="key" value=""'), true, "public setup never embeds an approval credential");
     // The folder path is a copy button, not a link: a browser refuses web-page
     // navigation to chrome://, so only the user can open the extension manager.
     assert.match(page, /<button type="button" class="copy" data-copy="[^"]+">/);
@@ -163,7 +168,7 @@ test("the setup page serves the pairing request and refuses forged posts", async
     // A cross-site post cannot approve anything, even with the right fields.
     const forged = await fetch(pairEndpoint, {
       method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "cross-site" },
-      body: new URLSearchParams({ key: bridge.setupKey, id: request.id, action: "allow" }),
+      body: new URLSearchParams({ key: bridge.approval.exchange(bridge.approval.invite("setup"), "setup"), id: request.id, action: "allow" }),
     });
     assert.equal(forged.status, 403);
     assert.equal(bridge.pairings.list().length, 1);
@@ -175,10 +180,19 @@ test("the setup page serves the pairing request and refuses forged posts", async
     assert.equal(guessed.status, 403);
     assert.equal(bridge.pairings.list().length, 1);
     // The page's own form approves the request.
+    const invitationUrl = new URL(bridge.approvalUrl("setup"));
+    const secret = new URLSearchParams(invitationUrl.hash.slice(1)).get("approve");
+    const exchange = () => fetch(new URL("auth/session", bridge.url), { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scope: "setup", secret }) });
+    const privateSession = await exchange();
+    assert.equal(privateSession.status, 200);
+    const { key } = await privateSession.json();
+    assert.equal((await exchange()).status, 403, "the invitation cannot be reused");
+    assert.equal(page.includes(key) || page.includes(secret), false);
     const approved = await fetch(pairEndpoint, {
       method: "POST", redirect: "manual",
       headers: { "Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "same-origin" },
-      body: new URLSearchParams({ key: bridge.setupKey, id: request.id, action: "allow" }),
+      body: new URLSearchParams({ key, id: request.id, action: "allow" }),
     });
     assert.equal(approved.status, 303);
     assert.equal(bridge.pairings.list().length, 0);
@@ -438,7 +452,7 @@ test("conversation grants accumulate, stay bounded, and survive a restart", asyn
   }
 });
 
-test("client uses the native @ source and inserts browser references synchronously", async () => {
+test("client uses native @ source and synchronous slash command contract", async () => {
   const sources = [];
   const ctx = { effect: fn => fn(), inputTriggers: { registerSource: source => sources.push(source) },
     remote: { $mount: () => () => {}, browserTabs: { list: async () => ({ ok: true, value: { tabs: [
@@ -446,7 +460,7 @@ test("client uses the native @ source and inserts browser references synchronous
     ] } }) } } };
   applyClient(ctx, { browserIcon: () => null, tabIcon: () => () => null });
   const items = await sources[0].candidates({}, { query: "" });
-  assert.equal(items[0].section, "\u6807\u7b7e\u9875");
+  assert.equal(items[0].section, "网页");
   const picked = sources[0].onPick({ candidate: items[0] });
   assert.equal(picked.insert.source, "browser-tabs");
   assert.deepEqual(mentions(await sources[0].codec.serialize(picked.insert.ref)), ["dsh-browser://abc/1"]);
@@ -482,7 +496,7 @@ test("client resolves the Remote namespace Cordis refuses as an uninjected prope
   assert.match(missing[0].description, /not registered by the DSH host/);
 });
 
-test("@ shows existing tabs and DoYourWeb adds no slash sources", async () => {
+test("the @ menu shows existing tabs and does not add slash commands", async () => {
   const BrowserIcon = () => null;
   const TabIcon = () => null;
   const builtin = { trigger: "/", name: "command" };
@@ -494,7 +508,7 @@ test("@ shows existing tabs and DoYourWeb adds no slash sources", async () => {
   applyClient(ctx, { browserIcon: BrowserIcon, tabIcon: () => TabIcon });
   assert.equal(sources[0], builtin);
   assert.deepEqual(sources.filter(item => item.trigger === "/"), [builtin]);
-  const source = sources.find(item => item.trigger === "@" && item.name === "browser-tabs");
+  const source = sources.find(item => item.name === "browser-tabs");
   const candidates = await source.candidates({}, { query: "" });
   const candidate = candidates.find(item => item.name === "Example");
   assert.ok(candidate);
@@ -505,14 +519,16 @@ test("@ shows existing tabs and DoYourWeb adds no slash sources", async () => {
   assert.deepEqual(mentions(picked.insert.ref), [tab.ref]);
 });
 
-test("an offline browser or failed RPC exposes setup instead of an empty menu", async () => {
+test("offline and failed browser menus open the sidebar without opening a connection page", async () => {
   const BrowserIcon = () => null;
   const sources = [], opened = [];
+  let panelOpens = 0;
   let response = { ok: true, value: { connected: false, tabs: [] } };
   const ctx = { effect: fn => fn(), inputTriggers: { registerSource: source => sources.push(source) },
+    get: key => key === "doyourwebOpenBrowser" ? () => panelOpens++ : key === "remote.browserTabs" ? ctx.remote.browserTabs : undefined,
     remote: { $mount: () => () => {}, browserTabs: {
       list: async () => response,
-      setup: async () => ({ ok: true, value: { url: "http://127.0.0.1:43187/setup" } }),
+      setup: async () => assert.fail("Only the sidebar's Connection settings button may request a setup link"),
     } } };
   applyClient(ctx, { browserIcon: BrowserIcon, tabIcon: () => BrowserIcon });
   const originalWindow = globalThis.window;
@@ -527,12 +543,66 @@ test("an offline browser or failed RPC exposes setup instead of an empty menu", 
       assert.equal(picked instanceof Promise, false, "DSH does not await onPick");
       await Promise.resolve();
     }
-    assert.equal(opened.length, 1);
+    assert.equal(panelOpens, 1);
+    assert.equal(opened.length, 0);
     response = { ok: false, error: { message: "Host disconnected" } };
     const failed = await sources[0].candidates({}, { query: "" });
     assert.match(failed[0].description, /Host disconnected/);
-    assert.equal(failed[0].value, "setup");
+    assert.equal(failed[0].value, "panel");
+    sources[0].onPick({ candidate: failed[0] });
+    assert.equal(panelOpens, 2, "the sidebar remains usable when the host RPC fails");
     assert.deepEqual(await sources[0].candidates({}, { query: "", signal: AbortSignal.abort() }), []);
   } finally { globalThis.window = originalWindow; }
 });
 
+
+test("re-citing a tab refreshes its grant so a long conversation does not lose it", async () => {
+  // Eviction is by insertion order. Without the refresh, a tab cited at the start
+  // of a long conversation is dropped first and every later call fails with
+  // "not referenced by the user" even though the user did cite it.
+  const grants = new Grants({ file: undefined, perSession: 3 });
+  const first = "dsh-browser://p/1";
+  await grants.allow("s", [first]);
+  await grants.allow("s", ["dsh-browser://p/2", "dsh-browser://p/3"]);
+  await grants.allow("s", [first]);
+  await grants.allow("s", ["dsh-browser://p/4"]);
+  const kept = [...grants.get("s")];
+  assert.ok(kept.includes(first), "a re-cited tab must survive eviction");
+  assert.equal(kept.includes("dsh-browser://p/2"), false, "the least recently cited tab is evicted instead");
+  assert.ok(kept.length <= 3, "the per-session cap still holds");
+});
+
+test("pairing codes are unique among pending requests and request minting is rate-limited", () => {
+  // A four-digit code is not a secret: the space is 10,000 and a local process can
+  // open thousands of requests per second, so a colliding code would let an
+  // impostor's row look identical to the real extension's on /setup. The code is
+  // now unique per pending request, wider, and minting is rate-limited.
+  const pairings = new Pairings();
+  const sockets = Array.from({ length: 4 }, () => ({ close: () => {} }));
+  const entries = sockets.map(socket => pairings.request(socket));
+  assert.equal(entries.every(Boolean), true, "the pending pool still admits its configured size");
+  const codes = entries.map(entry => entry.code);
+  assert.equal(new Set(codes).size, codes.length, "no two pending requests may share a code");
+  for (const code of codes) assert.match(code, /^[0-9]{6}$/);
+  // Enumeration is bounded even though the pending pool is saturated and cycling.
+  let refused = 0;
+  for (let index = 0; index < 200; index++) {
+    const entry = pairings.request({ close: () => {} });
+    if (!entry) refused++;
+    else pairings.take(entry.id);
+  }
+  assert.ok(refused > 0, "minting must be rate-limited so codes cannot be enumerated at thousands per second");
+});
+
+test("an impostor cannot obtain the code the real extension is showing", () => {
+  const pairings = new Pairings();
+  const real = pairings.request({ close: () => {} });
+  // Every later request must pick a different code, so the user's match identifies
+  // exactly one row even when several requests are pending.
+  for (let index = 0; index < 20; index++) {
+    const other = pairings.request({ close: () => {} });
+    if (!other) break;
+    assert.notEqual(other.code, real.code, "a pending impostor must never share the real extension's code");
+    pairings.take(other.id);
+  }
+});

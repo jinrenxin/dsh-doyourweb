@@ -1,24 +1,64 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><title>DSH DoYourWeb</title>
-
-<h1>DSH DoYourWeb</h1>
-<div class="row modes" role="group" aria-label="连接模式">
-  <button id="mode-local" type="button" aria-pressed="false" disabled>本地</button>
-  <button id="mode-remote" type="button" aria-pressed="false" disabled>远程</button>
-</div>
-<output id="status" aria-live="polite">正在检查连接…</output>
-<div class="row"><button id="annotate" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16-1 5 5-1L20 8l-4-4zM13 7l4 4"/></svg>批注当前页面</button></div>
-<div id="pairing" hidden>
-  <div class="hint">点击「打开本地配对页」，在相同验证码旁选择「允许」。</div>
-  <code id="code"></code>
-</div>
-<div id="remote-options" hidden><div class="row"><button id="connect-web" type="button">连接此 DSH 网页</button><button id="disconnect-web" type="button" hidden>断开网页连接</button></div>
-<div id="confirm-web" hidden><p class="hint">把此浏览器的普通网页标签页提供给 <strong id="web-origin"></strong>。请核对这是你的 DSH 地址。</p><button id="allow-web" type="button">确认连接</button> <button id="cancel-web" type="button">取消</button></div>
-</div>
-<div id="local-options" hidden><button id="setup" type="button">打开本地配对页</button>
-<details><summary>连接设置</summary><div class="row"><label for="port" class="hint">DSH 端口</label><input id="port" type="number" min="1" max="65535"><button id="save-port">保存</button></div>
-<div class="row"><button id="unpair" hidden>解除配对</button></div></details>
-<p class="hint" id="file-access"></p>
-<button id="stop-local" type="button">停止本地连接</button></div>
-<style>.modes button{flex:1}.modes button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--ground)}#connect-web,#disconnect-web{flex:1}#stop-local{width:100%;margin-top:14px}#web-origin{overflow-wrap:anywhere}:root{color-scheme:light dark;--ink:#242424;--muted:#666;--ground:#fff;--soft:#f3f3f3;--line:#dfdfdf;--control:#ccc;--focus:#0066cc}*{box-sizing:border-box}body{width:336px;margin:0;padding:20px;font:13px/1.6 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:var(--ink);background:var(--ground)}h1{font-size:17px;letter-spacing:-.3px;margin:0 0 18px;font-weight:600}label{display:flex;align-items:center;justify-content:space-between;gap:8px}output{display:block;font-size:12px;min-height:44px;background:var(--soft);border-radius:6px;padding:12px;margin:16px 0;color:var(--muted);overflow-wrap:anywhere}output[data-state=connected]{color:var(--ink)}input{accent-color:var(--ink);color:var(--ink);background:var(--ground);caret-color:var(--ink)}button{display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;border:1px solid var(--control);border-radius:6px;background:var(--ground);padding:8px 10px;min-height:36px;color:var(--ink);font:inherit;font-size:12px}button:hover{background:var(--soft)}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--focus);outline-offset:3px}#annotate{background:var(--ink);color:var(--ground);border-color:var(--ink);flex:1}#setup{width:100%;margin-top:12px}#pairing{margin:16px 0;padding:16px;background:var(--soft);border-radius:6px;text-align:center}#code{display:block;font:500 28px/1.4 ui-monospace,monospace;letter-spacing:4px;margin-top:12px}.row{display:flex;gap:8px;align-items:center;margin-top:12px}.row input[type=number]{width:82px;border:1px solid var(--control);border-radius:6px;padding:7px}details{border-top:1px solid var(--line);margin-top:20px;padding-top:14px}summary{font-size:12px;color:var(--muted);cursor:pointer}.hint{color:var(--muted);font-size:12px}#file-access{margin:16px 0 0}::selection{background:var(--line);color:var(--ink)}[hidden]{display:none!important}@media(prefers-color-scheme:dark){:root{--ink:#eee;--muted:#aaa;--ground:#202020;--soft:#2b2b2b;--line:#383838;--control:#505050;--focus:#82b5ff}}</style>
-<script type="module" src="popup.js"></script></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>DSH DoYourWeb</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="icons/icon-32.png" width="24" height="24" alt="" class="brand-icon">
+      <h1>DSH DoYourWeb</h1>
+    </div>
+    <label class="connection-toggle"><span>连接 DSH</span><input id="enabled" type="checkbox" role="switch" class="switch"></label>
+    <div class="row connection-modes" role="group" aria-label="连接模式">
+      <button type="button" id="mode-local" aria-pressed="false" disabled>本地</button>
+      <button type="button" id="mode-remote" aria-pressed="false" disabled>远程</button>
+    </div>
+    <output id="status" aria-live="polite">正在检查连接…</output>
+    <div id="live-activity" class="live-activity" role="status" aria-live="polite" hidden>
+      <div class="live-row">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span id="live-activity-text" class="live-text"></span>
+        <span id="live-activity-step" class="live-step" hidden></span>
+      </div>
+      <progress id="live-activity-progress" class="live-progress" max="100" aria-label="操控进度"></progress>
+    </div>
+    <p id="compatibility" class="hint" role="status" hidden></p>
+  </header>
+  <div class="row utility-actions">
+    <button type="button" id="annotate" class="primary" disabled>批注当前页面</button>
+  </div>
+  <button type="button" id="stop-operation" class="quiet" disabled>停止当前页操作</button>
+  <p id="page-feedback" class="hint" role="status" hidden></p>
+  <div id="pairing" hidden>
+    <p class="hint">从 DSH 的「浏览器 → 连接设置」打开配对页，核对下方验证码后点击「允许」。</p>
+    <code id="code"></code>
+  </div>
+  <div id="remote-options" hidden>
+    <div class="row"><button id="connect-web" type="button">连接此 DSH 网页</button><button id="disconnect-web" type="button" hidden>断开网页连接</button></div>
+    <div id="confirm-web" hidden>
+      <p class="hint">把此浏览器的普通网页标签页提供给 <strong id="web-origin"></strong>。请核对这是你的 DSH 地址。</p>
+      <div class="row"><button id="allow-web" type="button">确认连接</button><button id="cancel-web" type="button">取消</button></div>
+    </div>
+  </div>
+  <button type="button" id="setup" hidden>查看本地配对状态</button>
+  <details class="connection-settings">
+    <summary>连接设置</summary>
+    <div id="local-options" hidden>
+    <div class="row">
+      <label for="port">DSH 端口</label>
+      <input id="port" type="number" min="1" max="65535" required>
+      <button type="button" id="save-port">保存</button>
+    </div>
+    <div class="row"><button type="button" id="unpair" hidden>解除配对</button></div>
+    <p class="hint" id="file-access"></p>
+    </div>
+    <p class="hint" id="version"></p>
+  </details>
+</body>
+</html>

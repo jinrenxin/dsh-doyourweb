@@ -14,9 +14,9 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
   ctx.effect(() => ctx.remote.$mount(remoteContribution));
   ctx.effect(() => compactReferences(ctx.inputTriggers));
 
-  function setupCandidate(description) {
+  function browserCandidate(description) {
     return { name: "browser", label: "\u6d4f\u89c8\u5668", description,
-      value: "setup", icon: browserIcon, section: "\u6d4f\u89c8\u5668" };
+      value: "panel", icon: browserIcon, section: "\u6d4f\u89c8\u5668" };
   }
 
   /** The mounted Host-for-Client Remote namespace, or a message the menu can show. */
@@ -31,12 +31,17 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
   const invalidations = new Set();
   const refreshCandidates = () => { for (const listener of [...invalidations]) listener(); };
   const linkChanges = new Set();
-  const link = globalThis.window && browserWebLink(window, () => ctx.get?.("remote.doyourwebLink"), () => {
-    refreshCandidates();
-    for (const listener of [...linkChanges]) listener();
+  let link;
+  ctx.effect(() => {
+    if (!globalThis.window?.addEventListener) return;
+    const transport = browserWebLink(window, () => ctx.get?.("remote.doyourwebLink"), () => {
+      refreshCandidates();
+      for (const listener of [...linkChanges]) listener();
+    });
+    link = transport;
+    return () => transport.dispose();
   });
-  ctx.effect(() => () => link?.dispose());
-  const webScope = (sessionId) => link?.key ? { webKey: link.key, ...(sessionId ? { sessionId } : {}) } : {};
+  const webScope = sessionId => ({ ...(link?.key ? { webKey: link.key } : {}), ...(sessionId ? { sessionId } : {}) });
   const watchTabs = browserTabChanges(() => ({ list: (args, signal) => namespace().list({ ...args, ...webScope() }, signal) }), lifetime.signal);
   watchTabs.webScope = webScope;
   watchTabs.isLoopback = () => ctx.get?.("connection")?.isLoopback === true;
@@ -54,28 +59,22 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
       if (!result.ok) throw new Error(result.error?.message || "Browser service is unavailable");
     } catch (error) {
       if (signal?.aborted) return [];
-      return [setupCandidate(`\u670d\u52a1\u4e0d\u53ef\u7528: ${error.message}`)];
+      return [browserCandidate(`服务不可用，打开侧边栏查看连接设置：${error.message}`)];
     }
-    if (result.value.connected === false) return [setupCandidate("\u672a\u8fde\u63a5")];
+    if (result.value.connected === false) return [browserCandidate("未连接 · 打开侧边栏查看连接设置")];
     const tabs = result.value.tabs.map(tab => ({
       name: tab.title || tab.url,
-      description: `${new URL(tab.url).protocol === "file:" ? "本地 HTML" : new URL(tab.url).hostname} - ${tab.browser}`,
-      icon: tabIcon(tab), section: "\u6807\u7b7e\u9875",
+      description: `${new URL(tab.url).protocol === "file:" ? "本地 HTML" : new URL(tab.url).hostname} · ${tab.browser}${tab.discarded || tab.frozen || tab.status === "unloaded" ? " · 休眠，打开后可用" : ""}`,
+      icon: tabIcon(tab), section: "网页",
       value: JSON.stringify({ ref: formatMention(tab), label: tab.title || tab.url }),
     }));
-    if (!query && !tabs.length) tabs.push(setupCandidate("\u65e0\u53ef\u7528 HTTP/HTTPS 或本地 HTML \u6807\u7b7e\u9875"));
+    if (!query && !tabs.length) tabs.push(browserCandidate("暂无可用网页 · 打开浏览器侧边栏"));
     return tabs;
   }
 
   function onPick({ candidate }) {
-    if (candidate.value === "setup") {
-      let service;
-      try { service = namespace(); }
-      catch (error) { console.error("dsh-doyourweb", error); return { text: "" }; }
-      void service.setup({}).then(result => {
-        if (!result.ok) throw new Error(result.error?.message || "Browser setup is unavailable");
-        window.open(result.value.url, "_blank", "noopener");
-      }).catch(error => console.error("dsh-doyourweb", error));
+    if (candidate.value === "panel") {
+      ctx.get("doyourwebOpenBrowser")?.();
       return { text: "" };
     }
     const value = JSON.parse(candidate.value);
@@ -88,10 +87,10 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
   ctx.effect(() => ctx.inputTriggers.registerSource({
     trigger: "@", name: "browser-tabs", showGroupTitle: false,
     lexicon, subscribeLexicon,
-    async candidates(_session, request) {
+    async candidates(session, request) {
       const { quoted, drilled } = request;
       if (quoted || drilled || referenceQuery(request.query)) return [];
-      return candidates(request, _session?.sessionId);
+      return candidates(request, session?.sessionId);
     },
     onPick,
     openReference(_session, { ref }) {
@@ -104,13 +103,13 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
     },
     codec: { clipboardText: ref => ref, serialize: async ref => ref },
   }));
-  for (const [method, source, section] of [["apps", "desktop-apps", "应用程序"]]) {
+  for (const [method, source, section] of [["apps", "desktop-apps", "应用"]]) {
     ctx.effect(() => ctx.inputTriggers.registerSource({
       trigger: "@", name: source, showGroupTitle: false,
       async candidates(_session, request) {
         if (request.quoted || request.drilled || referenceQuery(request.query)) return [];
         // Desktop candidates describe the Host computer, so only list them in local DSH.
-        if (ctx.get?.("connection")?.isLoopback !== true) return [];
+        if (!watchTabs.isLoopback()) return [];
         const query = request.query || "";
         try {
           const result = await namespace()[method]({ query: ["应用", "程序", "apps"].includes(query.toLowerCase()) ? "" : query }, request.signal);
@@ -119,7 +118,7 @@ export function apply(ctx, { browserIcon, tabIcon, appIcon = browserIcon, applic
             const appName = item.displayName || item.product || item.name;
             const label = item.comment || [appName, item.title].filter(Boolean).join(" · ");
             const ref = `@[${label.replace(/[\[\]\\\r\n]/g, " ").slice(0, 128)}](${item.ref})`;
-            return { name: item.comment || appName, description: item.installed && !item.windowId ? `${item.title} · 按需启动` : item.title, section, icon: applicationIcon(item),
+            return { name: item.comment || appName, description: item.title, section, icon: applicationIcon(item),
               value: JSON.stringify({ ref, label, source }) };
           });
         } catch { return []; }
