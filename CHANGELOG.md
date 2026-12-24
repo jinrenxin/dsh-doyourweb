@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.3.2 · 2026-12-24 · Fork remote browser integration
+
+- 合并上游 0.3.2 的会话页签授权、重复动作检查和稳定操控反馈。
+- 保留 DoYourWeb 远程 DSH Web 页签连接、3 MiB 响应协商、Host 本机 Gateway 设置和超限 PNG 转 JPEG。
+
 ## 0.3.1-fork.1
 
 - 基于上游 `0.3.1`，保留键盘选页、共享操控进度，以及应用引用、MCP / CLI 与 DSH 原生自动电脑操作的分工。

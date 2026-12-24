@@ -23,15 +23,15 @@ Compact page context, batched actions, and live dot-matrix activity feedback so 
 ---
 
 > [!NOTE]
-> **0.3.1-fork.1** combines the fork’s remote browser connections with upstream **0.3.1** keyboard navigation and shared progress updates. Activity hints omit form values. DSH Computer Use handles desktop clicks, typing and screenshots. DoYourWeb retains app references and MCP / CLI connectors. See the [upgrade guide](docs/annotations-and-apps.md#english).
+> **0.3.2** combines the fork’s remote browser connections with upstream **0.3.1** keyboard navigation and shared progress updates. Activity hints omit form values. DSH Computer Use handles desktop clicks, typing and screenshots. DoYourWeb retains app references and MCP / CLI connectors. See the [upgrade guide](docs/annotations-and-apps.md#english).
 
 ## 01 · Overview
 
 Browser tasks often depend on pages you already have open and accounts you are already signed into. `dsh-doyourweb` lets DeepSeek Harness (DSH) reference and drive those existing tabs directly without spawning a separate automation browser or exporting cookies.
 
-The project pairs a **DSH host plugin** with a companion **Manifest V3 extension**. The plugin integrates with DSH's native `@` menu and sidebar panels. In Local mode the extension uses a loopback relay and reconnects in the background after pairing. In Remote mode a signed-in DSH Web tab carries the browser connection to the Host.
+The project pairs a **DSH host plugin** with a companion **Manifest V3 extension**. The plugin integrates with DSH's native `@` menu and sidebar panels. In Local mode the extension uses a loopback relay and reconnects in the background after pairing. In Remote mode a signed-in DSH Web tab carries the browser connection to the Host. File-path operations remain local-only, and oversized PNG captures retry as JPEG when the negotiated limit requires it.
 
-This combined build is **0.3.1-fork.1**. See [CHANGELOG.md](CHANGELOG.md) for full release notes.
+This combined build is **0.3.2**. See [CHANGELOG.md](CHANGELOG.md) for full release notes.
 
 <a id="preview"></a>
 
@@ -143,7 +143,7 @@ In DSH, open **Plugins > Add Plugin**, choose the **official npm registry**, and
 dsh-doyourweb
 ```
 
-> To install this fork build, use Option B with the companion extension from the same checkout. Use a checkout that contains `0.3.1-fork.1`.
+> To install this fork build, use Option B with the companion extension from the same checkout. Use a checkout that contains `0.3.2`.
 
 **Option B · Build and Install the Fork Locally**
 

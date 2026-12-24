@@ -13,7 +13,7 @@ import { parseRef } from "../src/protocol.js";
 import { Annotations } from "../src/annotations.js";
 import { SessionBrowserAccess } from "../src/session-browser-access.js";
 
-const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "dsh-browser-test-")));
+const home = await mkdtemp(path.join(os.tmpdir(), "dsh-browser-test-"));
 const favicon = await readFile(new URL("../extension/icons/icon-16.png", import.meta.url));
 const webmcpFixture = await readFile(new URL("../test/fixtures/webmcp.html", import.meta.url), "utf8");
 const uploadServer = createServer((_req, response) => {
@@ -73,7 +73,7 @@ async function configurePort(port) {
   const popup = await browser.newPage();
   try {
     await popup.goto(`chrome-extension://${bridge.id}/popup.html`);
-    await popup.click("#mode-local");
+    if (await popup.locator("#mode-local").count()) await popup.click("#mode-local");
     await popup.getByText("连接设置", { exact: true }).click();
     await popup.fill("#port", String(port));
     await popup.click("#save-port");
@@ -175,6 +175,50 @@ try {
     const pageAccess = access.get(agent.session.id).get(opened.tab);
     const result = await engine.read(opened.tab, { pageAccess }, pageAccess.signal);
     assert.match(result.content, /Browser test/);
+    const reused = await access.authorize("open", openedUrl, { agent });
+    assert.equal(reused.reused, true);
+    assert.equal(reused.tab, opened.tab);
+    await created.evaluate(() => {
+      document.body.innerHTML = '<form><input id="q"><button id="submit">Find</button></form><button id="search">猫</button><button id="popup">Popup</button><a target="_blank" href="/activity">Link</a>';
+      window.calls = 0;
+      window.submits = 0;
+      document.querySelector("form").onsubmit = event => { event.preventDefault(); window.submits++; };
+      document.querySelector("#search").onclick = () => window.calls++;
+      document.querySelector("#popup").onclick = () => window.open("/activity-next", "_blank");
+    });
+    const act = async steps => {
+      const read = await engine.read(opened.tab, { pageAccess });
+      return engine.act(opened.tab, { snapshot: read.snapshot, sessionId: agent.session.id, pageAccess,
+        allowedTab: ref => access.get(agent.session.id).has(ref), steps, observe: "summary" });
+    };
+    const search = { op: "click", selector: "#search" };
+    const once = await act([search, search]);
+    assert.equal(once.effect, "duplicate");
+    assert.equal(once.completed.length, 1);
+    for (let i = 0; i < 3; i++) assert.equal((await act([search])).duplicateOf, once.actionId);
+    assert.equal(await created.evaluate(() => window.calls), 1);
+    await act([{ ...search, repeat: true }]);
+    assert.equal(await created.evaluate(() => window.calls), 2);
+    const enter = { op: "press", selector: "#q", value: "Enter" };
+    const cat = { op: "fill", selector: "#q", value: "猫" };
+    assert.equal((await act([cat, enter])).effect, "unverified");
+    assert.equal((await act([cat, { op: "click", selector: "#submit" }])).effect, "duplicate");
+    assert.equal(await created.evaluate(() => window.submits), 1);
+    await act([{ ...cat, value: "狗" }, enter]);
+    assert.equal(await created.evaluate(() => window.submits), 2);
+    const popupPage = browser.waitForEvent("page");
+    const popup = await act([{ op: "click", selector: "#popup" }, search]);
+    const child = await popupPage;
+    assert.equal(popup.effect, "new_tab", JSON.stringify(popup));
+    assert.equal(popup.completed.length, 1);
+    assert.ok(popup.nextTab, JSON.stringify(popup));
+    await child.close();
+    const count = browser.pages().length;
+    const link = await act([{ op: "click", selector: "a" }]);
+    assert.equal(link.navigated, true, JSON.stringify(link));
+    assert.equal(created.url(), fixtureUrl + "/activity");
+    assert.equal(browser.pages().length, count);
+    console.log("PASS: duplicate cat searches suppressed, explicit repeat, popup handoff and same-tab blank link.");
     access.set({ sessionId: agent.session.id, enabled: false });
     assert.equal(pageAccess.signal.aborted, true);
     console.log("PASS: a session opens a real tab in the selected Chromium window, reads it over CDP, and revokes access on disable.");
@@ -301,7 +345,7 @@ try {
   let failedClick;
   try {
     failedClick = await engine.act(tab.ref, { snapshot: beforeFailure.snapshot, observe: "summary", steps: [
-      { op: "click", selector: "#save" }, { op: "click", selector: "#save" },
+      { op: "click", repeat: true, selector: "#save" }, { op: "click", selector: "#save" },
     ] });
   } finally { engine.locator = originalLocator; bridge.off("commandSent", onSent); }
   assert.ok(dispatched.includes("Input.dispatchMouseEvent"), "receipt evidence must use a real extension input dispatch");
@@ -310,13 +354,13 @@ try {
   assert.equal(await page.evaluate(() => window.saveClicks), 1, "a failed post-input wait cannot replay the click or continue the batch");
   assert.equal((await engine.read(tab.ref)).lastAction.actionId, failedClick.actionId);
   const scopedRead = await engine.read(tab.ref, { selector: "main" });
-  const scopedResult = await engine.act(tab.ref, { snapshot: scopedRead.snapshot, steps: [{ op: "click", selector: "#save" }],
+  const scopedResult = await engine.act(tab.ref, { snapshot: scopedRead.snapshot, steps: [{ op: "click", repeat: true, selector: "#save" }],
     observation: { selector: "main", depth: 4 }, expect: { kind: "text", selector: "#out", value: "Saved DSH", timeout: 1000 } });
   assert.equal(scopedResult.expectation.status, "matched");
   assert.equal(scopedResult.completed.length, 1);
   assert.equal(scopedResult.content.includes("Navigation remains available"), false);
   const unmetRead = await engine.read(tab.ref);
-  const unmet = await engine.act(tab.ref, { snapshot: unmetRead.snapshot, observe: "summary", steps: [{ op: "click", selector: "#save" }],
+  const unmet = await engine.act(tab.ref, { snapshot: unmetRead.snapshot, observe: "summary", steps: [{ op: "click", repeat: true, selector: "#save" }],
     expect: { kind: "visible", selector: "#missing-result", timeout: 20 } });
   assert.equal(unmet.expectation.status, "unmet");
   assert.equal(unmet.completed.length, 1, "final-check timeout cannot erase the click");
@@ -356,7 +400,7 @@ try {
     const replies = [];
     try {
       const read = await engine.read(tab.ref, { selector: "#efficiency" }); replies.push(read);
-      const acted = await engine.act(tab.ref, { snapshot: read.snapshot, steps, ...(scoped ? {
+      const acted = await engine.act(tab.ref, { snapshot: read.snapshot, steps: steps.map(step => step.op === "click" && scoped ? { ...step, repeat: true } : step), ...(scoped ? {
         observation: { selector: "#efficiency" }, expect: { kind: "text", selector, value: expected, timeout: 1000 },
       } : {}) }); replies.push(acted);
       assert.equal(acted.completed.length, steps.length, JSON.stringify(acted));
@@ -377,12 +421,19 @@ try {
   }
   console.log("MEASURE: local fixture with 100 unrelated navigation links; serialized JavaScript characters, not tokens:", JSON.stringify(measurements));
   await page.evaluate(() => { document.querySelector("#efficiency-noise").remove(); document.querySelector("#efficiency").remove(); });
+  await page.goto(fixtureUrl);
   const commands = [], request = bridge.request.bind(bridge);
   bridge.request = (profile, method, params) => {
     if (method === "chrome.debugger.sendCommand" && params[1] === "DOM.setFileInputFiles") commands.push(params[2]);
     return request(profile, method, params);
   };
-  let uploadRead = await engine.read(tab.ref);
+  let uploadRead;
+  try { uploadRead = await engine.read(tab.ref); }
+  catch (error) {
+    if (!error.message.includes("Execution context was destroyed")) throw error;
+    await page.locator("#hidden-file").waitFor();
+    uploadRead = await engine.read(tab.ref);
+  }
   const attached = await engine.upload(tab.ref, { snapshot: uploadRead.snapshot, selector: "#hidden-file", files: [file], observe: "handle" });
   assert.equal(attached.completed.length, 1, JSON.stringify(attached));
   assert.equal(attached.content, undefined); assert.equal(attached.refs, "read_required");
@@ -399,7 +450,7 @@ try {
   assert.equal(frameUpload.completed.length, 3, JSON.stringify(frameUpload));
   assert.equal(await page.frameLocator("#upload-frame").locator("#frame-hidden").evaluate(input => input.files[0].name), "attachment.txt");
   assert.equal(commands.length, 3, "all uploads must use DOM.setFileInputFiles rather than base64 payloads");
-  for (const command of commands) assert.deepEqual(command.files, [file]);
+  for (const command of commands) assert.equal(await realpath(command.files[0]), await realpath(file));
   bridge.request = request;
   const uploadPage = await bridge.page(tab.ref);
   const originalWaitForEvent = uploadPage.waitForEvent;
@@ -467,19 +518,17 @@ try {
     { op: "click", selector: "#soft" }, { op: "extract", selector: "#out" },
   ] });
   assert.equal(soft.completed.length, 2, JSON.stringify(soft));
-  // Wait for the relay to observe the same new document before taking a snapshot.
-  const readAfterGoto = async url => {
-    await page.goto(url);
-    const epoch = await page.evaluate(() => performance.timeOrigin);
-    await engine.withPage(tab.ref, relayedPage => relayedPage.waitForFunction(
-      value => performance.timeOrigin === value, epoch, { timeout: 4000 }));
-    return engine.read(tab.ref);
-  };
-  const stopRead = await readAfterGoto(fixtureUrl);
+  await page.goto(fixtureUrl);
+  const stopRead = await engine.read(tab.ref);
+  const pressed = new Promise(resolve => bridge.once("mousePressed", (ref, x, y) => resolve({ ref, x, y })));
+  const saveBox = await page.locator("#save").boundingBox();
   const stopping = engine.act(tab.ref, { snapshot: stopRead.snapshot, observe: "summary", steps: [
     { op: "click", selector: "#save" }, { op: "wait", selector: "#never", timeout: 8000 }, { op: "fill", selector: "#name", value: "must not run" },
   ] });
   await page.locator("[data-dsh-activity]").waitFor();
+  const point = await Promise.race([pressed, stopping.then(() => { throw new Error("No mouse press received"); })]);
+  assert.equal(point.ref, tab.ref);
+  assert.ok(Math.abs(point.x - saveBox.x - saveBox.width / 2) < 1 && Math.abs(point.y - saveBox.y - saveBox.height / 2) < 1);
   assert.equal(await page.evaluate(() => document.querySelector("[data-dsh-activity]").shadowRoot), null);
   if (process.env.DSH_TEST_ARTIFACTS) {
     await mkdir(process.env.DSH_TEST_ARTIFACTS, { recursive: true });
@@ -494,6 +543,25 @@ try {
   assert.equal(stopped.cancelled, true, JSON.stringify(stopped));
   assert.ok(stopped.completed.length <= 1); assert.equal(await page.locator("#name").inputValue(), "");
   assert.equal(await page.locator("[data-dsh-activity]").count(), 0, "stopping removes the activity indicator");
+  const quickRead = await engine.read(tab.ref);
+  const quick = await engine.act(tab.ref, { snapshot: quickRead.snapshot, observe: "summary",
+    steps: [{ op: "click", repeat: true, selector: "#save" }] });
+  assert.equal(quick.completed.length, 1);
+  const overlay = page.locator("[data-dsh-activity]");
+  assert.equal(await overlay.count(), 1, "a quick click can finish painting after the action returns");
+  if (process.env.DSH_TEST_ARTIFACTS) {
+    await page.screenshot({ path: path.join(process.env.DSH_TEST_ARTIFACTS, "browser-press.png") });
+  }
+  const originalHud = await overlay.elementHandle();
+  const followUp = await engine.read(tab.ref);
+  const checked = await engine.act(tab.ref, { snapshot: followUp.snapshot, observe: "summary",
+    steps: [{ op: "wait", selector: "#save", state: "visible" }] });
+  assert.equal(checked.completed.length, 1);
+  assert.equal(await overlay.count(), 1);
+  assert.ok(await originalHud.evaluate(node => node === document.querySelector("[data-dsh-activity]")),
+    "consecutive operations reuse the indicator without restarting its entrance");
+  await overlay.waitFor({ state: "detached", timeout: 3500 });
+  console.log("PASS: consecutive operations share one HUD and it fades out after idle.");
   for (const [expect, status] of [
     [{ kind: "text", selector: "#status", value: "Saved", timeout: 1500 }, "matched"],
     [{ kind: "value", selector: "#value", value: "saved", timeout: 1500 }, "matched"],
@@ -502,7 +570,14 @@ try {
     [{ kind: "value", selector: "#password", value: "hidden", timeout: 450 }, "unmet"],
     [{ kind: "url", value: `${fixtureUrl}/activity?done=*`, timeout: 450 }, "unmet"],
   ]) {
-    const activityRead = await readAfterGoto(`${fixtureUrl}/activity`);
+    await page.goto(`${fixtureUrl}/activity`);
+    let activityRead;
+    try { activityRead = await engine.read(tab.ref); }
+    catch (error) {
+      if (!error.message.includes("Execution context was destroyed")) throw error;
+      await page.locator("#save-later").waitFor();
+      activityRead = await engine.read(tab.ref);
+    }
     const start = performance.now();
     const result = await engine.act(tab.ref, { snapshot: activityRead.snapshot, observe: "summary", expect,
       steps: [{ op: "click", selector: "#save-later" }] });
@@ -607,11 +682,6 @@ try {
     assert.equal(await webPage.locator("#counter").textContent(), "5", "cancelled and blocked calls must not change the counter");
     const stale = await webmcp.list(webTab.ref, { query: "read_counter" });
     await webPage.reload();
-    const currentEpoch = await webPage.evaluate(() => performance.timeOrigin);
-    // Wait for the relay to observe the same document as the fixture driver.
-    await engine.withPage(webTab.ref, async relayedPage => {
-      await relayedPage.waitForFunction(epoch => performance.timeOrigin === epoch, currentEpoch, { timeout: 4000 });
-    });
     await assert.rejects(webmcp.call(webTab.ref, { catalog: stale.catalog, name: "read_counter", arguments: {} }), /stale/i);
     await webPage.close();
     engine.snapshot = snapshot;
@@ -855,7 +925,7 @@ try {
   await new Promise(resolve => server.close(resolve));
   await new Promise(resolve => uploadServer.close(resolve));
   // Only the fresh disposable directory returned by mkdtemp is removed.
-  assert.equal(path.dirname(home), await realpath(os.tmpdir()));
+  assert.equal(path.dirname(path.resolve(home)), path.resolve(os.tmpdir()));
   assert.ok(path.basename(home).startsWith("dsh-browser-test-"));
   await rm(home, { recursive: true, force: true });
 }

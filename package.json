@@ -1,20 +1,38 @@
 {
   "name": "dsh-doyourweb",
-  "version": "0.3.1-fork.1",
+  "version": "0.3.2",
   "description": "Browser tabs, element annotations and MCP/CLI app connectors with native Computer Use guidance for DeepSeek Harness",
   "type": "module",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/SheepofSheep/dsh-doyourweb.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SheepofSheep/dsh-doyourweb.git"
+  },
   "homepage": "https://github.com/SheepofSheep/dsh-doyourweb#readme",
-  "bugs": { "url": "https://github.com/SheepofSheep/dsh-doyourweb/issues" },
-  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
+  "bugs": {
+    "url": "https://github.com/SheepofSheep/dsh-doyourweb/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "main": "lib/host.js",
   "exports": {
     ".": "./lib/host.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },
-  "files": ["lib", "extension", "docs", "cordis.patch.yml", "README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE", "NOTICE"],
+  "files": [
+    "lib",
+    "extension",
+    "docs",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
+  ],
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -28,14 +46,18 @@
     "automation"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-ui-input-trigger"
       ],
-      "external": ["react"]
+      "external": [
+        "react"
+      ]
     }
   },
   "scripts": {
@@ -60,5 +82,7 @@
     "@deepseek-ai/cordis": "4.0.4",
     "esbuild": "0.25.11"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  }
 }
