@@ -82,10 +82,7 @@ test("sidebar preferences rename, hide and restore navigation while keeping the 
     const panel = slots.get(panelKey), prefs = panel.definition.inject("current").preferences;
     assert.equal(slots.get(navKey).definition.label, "浏览器");
     assert.equal(definitions.get("doyourweb-browser").guide[0].title(), "浏览器 · DoYourWeb");
-    assert.equal(definitions.get("doyourweb-applications").guide[0].title(), "使用程序 · DoYourWeb");
-    const applicationPanel = slots.get("sidebar.right.pane.tab/doyourweb-applications").definition.inject("current");
-    assert.equal(applicationPanel.initialView, "apps");
-    assert.equal(applicationPanel.panelId, "doyourweb-applications");
+    assert.equal(definitions.has("doyourweb-applications"), false, "applications use the Browser panel's Apps tab");
     assert.equal(prefs.save({ showSidebarPanel: true, sidebarLabel: "  我的网页  " }), true);
     assert.equal(slots.get(navKey).definition.label, "我的网页");
     assert.equal(prefs.save({ showSidebarPanel: false, sidebarLabel: "我的网页" }), true);
@@ -93,8 +90,7 @@ test("sidebar preferences rename, hide and restore navigation while keeping the 
     assert.equal(slots.get(panelKey), panel, "hiding navigation must not tear down the session panel");
     provided.get("doyourwebOpenBrowser")();
     assert.deepEqual(opened, ["doyourweb-browser"]);
-    provided.get("doyourwebOpenApplications")();
-    assert.deepEqual(opened, ["doyourweb-browser", "doyourweb-applications"]);
+    assert.equal(provided.has("doyourwebOpenApplications"), false);
     activeSession = false;
     provided.get("doyourwebOpenBrowser")();
     assert.deepEqual(selected, ["doyourweb-browser"], "without a conversation, open the existing global fallback");
@@ -237,25 +233,23 @@ test("live web link scopes tab listing and keeps Host-only controls out of the r
   cleanApps();
 });
 
-test("diagnostics refreshes on web-link changes and only opens a signed Gateway page from local DSH", async () => {
+test("diagnostics shows and saves Gateway settings inline on local DSH only", async () => {
   const { renderBrowserPanel } = await loadPanel();
-  const requests = [], opened = [], navigated = [];
+  const requests = [];
   const originalWindow = globalThis.window;
-  const popup = { opener: {}, location: { replace: url => navigated.push(url) }, close: () => assert.fail("valid popup must stay open") };
-  globalThis.window = { open: (...args) => { opened.push(args); return popup; } };
+  globalThis.window = {};
   let webKey, listener;
   const watchTabs = () => {};
   watchTabs.webScope = () => webKey ? { webKey } : {};
   watchTabs.subscribeLink = notify => { listener = notify; return () => { listener = undefined; }; };
   watchTabs.isLoopback = () => true;
-  const settingsUrl = "http://127.0.0.1:43187/transfer";
   const service = () => ({
     diagnostics: async request => {
       requests.push(request);
       return { ok: true, value: { enabled: true, recordInfo: false, events: [], capacity: 50, version: "0.3.1", transfer: {
         limitBytes: 8 * 1024 * 1024, gatewayInboxBytes: 4 * 1024 * 1024,
         ...(request.webKey ? { connectionInboxBytes: 3 * 1024 * 1024, connectionLimitBytes: 512 * 1024 } : {}),
-        settingsUrl: request.openTransferSettings ? `${settingsUrl}#approve=fixture` : settingsUrl,
+        editable: !request.webKey,
       } } };
     },
   });
@@ -271,13 +265,16 @@ test("diagnostics refreshes on web-link changes and only opens a signed Gateway 
     assert.match(JSON.stringify(transfer), /Gateway 生效值：4 MiB · DoYourWeb 上限：8 MiB/);
     assert.doesNotMatch(JSON.stringify(transfer), /当前连接容量/);
     assert.deepEqual(requests, [{}]);
-    const settings = panelNodes(transfer).find(node => node.props.children === "本机 Gateway 设置");
-    assert.deepEqual(opened, [], "the availability URL is not opened automatically");
-    await settings.props.onClick();
-    assert.deepEqual(requests.at(-1), { openTransferSettings: true });
-    assert.deepEqual(opened, [["", "_blank"]]);
-    assert.equal(popup.opener, null);
-    assert.deepEqual(navigated, [`${settingsUrl}#approve=fixture`]);
+    const form = panelNodes(transfer).find(node => node.type === "form");
+    assert.ok(form, "local diagnostics should render an inline Gateway form");
+    panelNodes(transfer).find(node => node.props.children === "填入推荐 5 MiB").props.onClick();
+    const preset = transferStatus(renderBrowserPanel(props).tree);
+    panelNodes(preset).find(node => node.type === "form").props.onSubmit({ preventDefault() {} });
+    const confirmed = transferStatus(renderBrowserPanel(props).tree);
+    const confirm = panelNodes(confirmed).find(node => node.props.children === "确认保存");
+    assert.ok(confirm, "saving requires an inline confirmation");
+    await confirm.props.onClick();
+    assert.deepEqual(requests.at(-1), { saveGateway: true, gatewayBytes: 5 * 1024 * 1024 });
 
     webKey = "fixture-key";
     listener();
@@ -289,7 +286,7 @@ test("diagnostics refreshes on web-link changes and only opens a signed Gateway 
     const remoteTransfer = JSON.stringify(transferStatus(remote));
     assert.deepEqual(requests.at(-1), { webKey });
     assert.match(remoteTransfer, /当前连接容量：512 KiB · 此连接 Gateway：3 MiB/);
-    assert.doesNotMatch(remoteTransfer, /本机 Gateway 设置/);
+    assert.doesNotMatch(remoteTransfer, /Gateway 缓冲区/);
     assert.match(remoteTransfer, /请在 DSH 主机本机修改/);
     panelNodes(remote).find(node => node.props.type === "checkbox" && node.props.checked).props.onChange({ target: { checked: false } });
     assert.deepEqual(requests.at(-1), { enabled: false, webKey });

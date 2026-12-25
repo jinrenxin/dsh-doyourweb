@@ -106,7 +106,7 @@ const invocations = [
     result: result("browserTabs/annotationSession", { ok: "boolean", drafts: "array" }) },
   { method: "manage", parameters: request("browserTabs/manage", {}),
     result: result("browserTabs/manage", { url: "string" }) },
-  { method: "diagnostics", parameters: request("browserTabs/diagnostics", { clear: "boolean", enabled: "boolean", recordInfo: "boolean", webKey: "string", openTransferSettings: "boolean" }),
+  { method: "diagnostics", parameters: request("browserTabs/diagnostics", { clear: "boolean", enabled: "boolean", recordInfo: "boolean", webKey: "string", openTransferSettings: "boolean", saveGateway: "boolean", gatewayBytes: "number" }),
     result: result("browserTabs/diagnostics", { enabled: "boolean", recordInfo: "boolean", capacity: "number", events: "array", summary: "object", version: "string", extensions: "array", transfer: "object" }) },
   { method: "activity", parameters: request("browserTabs/activity", { sessionId: "string" }),
     result: result("browserTabs/activity", { active: "array", recent: "array", revision: "number" }) },

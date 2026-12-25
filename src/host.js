@@ -211,6 +211,8 @@ export async function apply(ctx, config = {}) {
     async annotationSession(request) { return annotations.currentSession(request); },
     async manage() { return { url: bridge.approvalUrl("manage") }; },
     async diagnostics(request = {}) {
+      if (request.webKey && request.saveGateway) throw new Error("Gateway 设置只能在 DSH 主机本机保存");
+      if (request.saveGateway) await gateway.save(request.gatewayBytes);
       const scope = webLinks.scope(request.webKey);
       const { gatewayInboxBytes, editable } = gateway.status();
       const extensions = [...bridge.profiles.values()].filter(profile => request.webKey ? profile.id === scope?.profileId : !profile.web)
@@ -218,6 +220,7 @@ export async function apply(ctx, config = {}) {
       return { ...bridge.diagnostics.state(request), extensions, transfer: {
         limitBytes: WEB_FRAME_LIMIT, gatewayInboxBytes, connectionInboxBytes: scope?.gatewayInboxBytes,
         connectionLimitBytes: scope?.maxResponseBytes,
+        editable: !request.webKey && editable,
         ...(editable && !request.webKey ? { settingsUrl: request.openTransferSettings
           ? bridge.approvalUrl("transfer") : `http://127.0.0.1:${bridge.port}/transfer` } : {}),
       } };

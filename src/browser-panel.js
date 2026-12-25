@@ -22,7 +22,6 @@ import {
 } from "./activity-model.js";
 
 const id = "doyourweb-browser";
-const applicationsId = "doyourweb-applications";
 export const browserStyles = `
 @property --dyw-fade-start{syntax:"<length>";inherits:false;initial-value:0px}
 @property --dyw-fade-end{syntax:"<length>";inherits:false;initial-value:0px}
@@ -359,17 +358,43 @@ export function BrowserSettings({ preferences, dockPreferences }) {
       h("p", { role: "status", className: "dyw-muted" }, notice)));
 }
 
-function TransferStatus({ info, local, onOpenSettings }) {
+function TransferStatus({ info, local, onSave }) {
+  const [draft, setDraft] = useState(() => Number.isSafeInteger(info?.gatewayInboxBytes) ? String(info.gatewayInboxBytes / (1024 * 1024)) : "5");
+  const [confirming, setConfirming] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState("");
+  useEffect(() => {
+    if (Number.isSafeInteger(info?.gatewayInboxBytes)) setDraft(String(info.gatewayInboxBytes / (1024 * 1024)));
+  }, [info?.gatewayInboxBytes]);
   if (!info) return null;
   const size = value => Number.isSafeInteger(value) ? value >= 1024 * 1024
     ? `${(value / (1024 * 1024)).toFixed(2).replace(/\.?0+$/, "")} MiB`
     : `${(value / 1024).toFixed(1).replace(/\.0$/, "")} KiB` : "未检测到";
+  const mib = Number(draft);
+  const valid = Number.isInteger(mib) && mib >= 1 && mib <= 32;
+  const submit = event => { event.preventDefault(); if (local && info.editable && valid) { setError(""); setConfirming(true); } };
+  const save = async () => {
+    setSaving(true); setError("");
+    try { await onSave(mib * 1024 * 1024); setConfirming(false); }
+    catch (saveError) { setError(saveError.message || "Gateway 设置保存失败。"); }
+    finally { setSaving(false); }
+  };
   return h("section", { className: "dyw-event", "aria-label": "远程传输" },
     h("strong", null, "远程传输"),
     h("p", { className: "dyw-muted" }, `Gateway 生效值：${size(info.gatewayInboxBytes)} · DoYourWeb 上限：${size(info.limitBytes)}`),
     info.connectionLimitBytes !== undefined && h("p", { className: "dyw-muted" }, `当前连接容量：${size(info.connectionLimitBytes)} · 此连接 Gateway：${size(info.connectionInboxBytes)}`),
-    local && info.settingsUrl ? h("button", { type: "button", onClick: onOpenSettings }, "本机 Gateway 设置")
-      : h("p", { className: "dyw-muted" }, local ? "当前 Gateway 设置暂不可编辑。" : "请在 DSH 主机本机修改 Gateway 设置。"));
+    local ? h("form", { onSubmit: submit },
+      h("label", null, "Gateway 缓冲区（MiB）", h("input", { type: "number", min: 1, max: 32, step: 1, value: draft,
+        disabled: !info.editable || saving, onChange: event => setDraft(event.target.value) })),
+      h("div", { className: "dyw-actions" },
+        h("button", { type: "button", disabled: !info.editable || saving, onClick: () => setDraft("5") }, "填入推荐 5 MiB"),
+        h("button", { type: "submit", disabled: !info.editable || saving || !valid }, "保存")),
+      confirming && h("div", { className: "dyw-empty" },
+        h("strong", null, "确认保存 Gateway 设置？"),
+        h("p", null, "保存可能重载 Gateway 并短暂断开现有远程连接。"),
+        h("div", { className: "dyw-actions" },
+          h("button", { type: "button", disabled: saving, onClick: () => setConfirming(false) }, "取消"),
+          h("button", { type: "button", disabled: saving, onClick: () => void save() }, saving ? "保存中…" : "确认保存"))),
+      error && h("p", { role: "status", className: "dyw-muted" }, error))
+      : h("p", { className: "dyw-muted" }, "请在 DSH 主机本机修改 Gateway 设置。"));
 }
 
 export function BrowserPanel({ service, conversation, sessionId, watchTabs, preferences, dockPreferences, onRequestSettings, initialView = "tabs", panelId = id }) {
@@ -380,7 +405,6 @@ export function BrowserPanel({ service, conversation, sessionId, watchTabs, pref
   const [refresh, setRefresh] = useState(0);
   const webKey = watchTabs?.webScope?.()?.webKey;
   const remoteApps = Boolean(webKey) && view === "apps";
-  const canOpenTransferSettings = !webKey && watchTabs?.isLoopback?.() === true;
   const search = query.trim();
   const items = results?.query === search && results.sessionId === sessionId && results.view === view && results.webKey === webKey ? results.items : [];
   const logs = logResult?.webKey === webKey ? logResult?.value : null;
@@ -462,19 +486,10 @@ export function BrowserPanel({ service, conversation, sessionId, watchTabs, pref
       if (result.ok) setLogResult({ webKey, value: result.value }); else setNotice("日志操作失败，请重试。");
     } catch { setNotice("日志操作失败，请重试。"); }
   };
-  const openTransferSettings = async () => {
-    if (watchTabs?.webScope?.()?.webKey || watchTabs?.isLoopback?.() !== true) return;
-    const popup = window.open("", "_blank");
-    if (!popup) { setNotice("请允许弹出窗口后再打开 Gateway 设置。"); return; }
-    try {
-      popup.opener = null;
-      const result = await service().diagnostics({ openTransferSettings: true });
-      if (watchTabs?.webScope?.()?.webKey || watchTabs?.isLoopback?.() !== true) { popup.close(); return; }
-      const url = result.ok && new URL(result.value.transfer?.settingsUrl);
-      if (!url || url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
-        || url.pathname !== "/transfer" || !url.hash.startsWith("#approve=")) throw new Error("Invalid Gateway settings URL");
-      popup.location.replace(url.href);
-    } catch { popup.close(); setNotice("Gateway 设置暂时无法打开，请重试。"); }
+  const saveGateway = async bytes => {
+    const result = await service().diagnostics({ saveGateway: true, gatewayBytes: bytes });
+    if (!result.ok) throw new Error("Gateway 设置保存失败，请重试。");
+    setLogResult({ webKey, value: result.value });
   };
   const logSummary = logs?.summary || {
     total: logs?.events?.length || 0,
@@ -550,7 +565,7 @@ export function BrowserPanel({ service, conversation, sessionId, watchTabs, pref
     view === "guide" ? h(BrowserGuide) : view === "settings" ? h(BrowserSettings, { preferences, dockPreferences }) : remoteApps
       ? h("div", { className: "dyw-empty" }, h("strong", null, "应用需在 DSH 主机上管理"), h("p", null, "当前远程连接仅提供网页引用。"))
       : view === "logs" ? logs && h("div", null,
-      h(TransferStatus, { info: logs.transfer, local: canOpenTransferSettings, onOpenSettings: openTransferSettings }),
+      h(TransferStatus, { info: logs.transfer, local: !webKey && watchTabs?.isLoopback?.() === true, onSave: saveGateway }),
       h("div", { className: "dyw-log-header" },
         h("label", { className: "dyw-switch-row" },
           h("span", { className: "dyw-switch-copy" },
@@ -694,7 +709,6 @@ export function registerBrowserPanel(ctx, watchTabs) {
     };
     scope.effect(() => { refreshNavigation(); return () => releaseNavigation?.(); });
     scope.provide("doyourwebOpenBrowser", () => openPanel(id));
-    scope.provide("doyourwebOpenApplications", () => openPanel(applicationsId));
     const previews = new Map(), listeners = new Set();
     scope.provide("doyourwebContextPreview", (sessionId, text) => {
       previews.delete(sessionId);
@@ -721,11 +735,6 @@ export function registerBrowserPanel(ctx, watchTabs) {
     scope.slots.inject("sidebar.right.pane.tab", () => scope.slots.register({ name: "sidebar.right.pane.tab", key: id,
       inject: sessionId => ({ sessionId, service, watchTabs, preferences, dockPreferences, onRequestSettings, conversation: scope.get("conversation") }) }, BrowserPanel));
     scope.slots.inject("sidebar.right.pane.tab.title", () => scope.slots.register({ name: "sidebar.right.pane.tab.title", key: id }, () => h("span", null, "浏览器")));
-    scope.effect(() => scope.sidebarRightTabs.register({ id: applicationsId, kind: applicationsId, priority: "extension", title: () => "使用程序",
-      guide: [{ id: "open", order: 26, title: () => "使用程序 · DoYourWeb", description: () => "应用引用与会话授权", icon: props => h(BrowserGlyph, props) }] }));
-    scope.slots.inject("sidebar.right.pane.tab", () => scope.slots.register({ name: "sidebar.right.pane.tab", key: applicationsId,
-      inject: sessionId => ({ sessionId, service, watchTabs, preferences, dockPreferences, onRequestSettings, initialView: "apps", panelId: applicationsId, conversation: scope.get("conversation") }) }, BrowserPanel));
-    scope.slots.inject("sidebar.right.pane.tab.title", () => scope.slots.register({ name: "sidebar.right.pane.tab.title", key: applicationsId }, () => h("span", null, "使用程序")));
     // A global navigation entry launches the session-owned native dock. The next frame
     // follows the Conversation's remount; its editor and right pane keep their own lifetimes.
     let frame;
@@ -740,7 +749,5 @@ export function registerBrowserPanel(ctx, watchTabs) {
       return current ? null : h(BrowserPanel, { service, watchTabs, preferences, dockPreferences, onRequestSettings, initialView, panelId, conversation: scope.get("conversation") });
     }
     scope.slots.inject("main", () => scope.slots.register({ name: "main", key: id }, LaunchPanel));
-    scope.slots.inject("main", () => scope.slots.register({ name: "main", key: applicationsId,
-      inject: () => ({ initialView: "apps", panelId: applicationsId }) }, LaunchPanel));
   });
 }
